@@ -137,3 +137,11 @@ E1 to E5 are one reviewable PR series, small enough to ship as one minor release
 6. **Revocation speed:** is a 10 minute token lifetime acceptable for submitters and workers, with admin staying on the static token?
 7. **Quotas:** should the fleet get per-owner limits (active jobs per `sub`), or does each front (the relay) own its consumers' limits? Today only the relay does.
 8. **Where the issuer-specific part is documented:** this repository must stay generic. Scope names and client records for our issuer belong in its own repository or the deploy side; confirm that is where you want them.
+
+## Decisions (2026-11-30)
+
+- Workers behind NAT: a pull mode (worker polls the orchestrator for work) is planned separately; not part of E1 to E5.
+- Owner naming: `owner = sub`, no prefix; collisions only warned.
+- Token lifetime: 10 minutes is acceptable for submitters and workers; admin stays on the static token and the local login.
+- Issuer-specific scope names and client records are documented outside this repository.
+- Still open: orchestrator-to-worker dispatch (minted token or shared secret) and autoscaled worker join secrets.
