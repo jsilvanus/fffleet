@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openSqliteJobStore } from '../src/job-store.js';
 
-test('the state file keeps an inline output summary but not its data or base64', async () => {
+// The state file needs node:sqlite (Node 22.13 or later); older Node versions skip this test.
+const hasSqlite = await import('node:sqlite').then(() => true, () => false);
+
+test('the state file keeps an inline output summary but not its data or base64', { skip: !hasSqlite && 'node:sqlite is not available' }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'fffleet-state-'));
   const store = await openSqliteJobStore(join(dir, 'state.db'));
   try {
