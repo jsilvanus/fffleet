@@ -144,4 +144,5 @@ E1 to E5 are one reviewable PR series, small enough to ship as one minor release
 - Owner naming: `owner = sub`, no prefix; collisions only warned.
 - Token lifetime: 10 minutes is acceptable for submitters and workers; admin stays on the static token and the local login.
 - Issuer-specific scope names and client records are documented outside this repository.
-- Still open: orchestrator-to-worker dispatch (minted token or shared secret) and autoscaled worker join secrets.
+- Orchestrator to worker: the orchestrator mints its own dispatch tokens (option A).
+- Autoscaled burst workers keep per-worker join secrets.
