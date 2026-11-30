@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { s3ConfigFromEnv } from 'fffleet';
+import { createTokenProvider, s3ConfigFromEnv } from 'fffleet';
 import { createWorker } from '../src/worker.js';
 
 const env = process.env;
@@ -19,7 +19,24 @@ for (const ref of list(env.FFFLEET_EXECUTORS)) {
   }
 }
 
+// Tokens from an external OIDC issuer. Incoming: the orchestrator's dispatch token (FFFLEET_OIDC_AUDIENCE is this worker's resource identifier).
+const oidc = env.FFFLEET_OIDC_ISSUER && env.FFFLEET_OIDC_JWKS_URL && env.FFFLEET_OIDC_AUDIENCE
+  ? { issuer: env.FFFLEET_OIDC_ISSUER, jwksUrl: env.FFFLEET_OIDC_JWKS_URL, audience: env.FFFLEET_OIDC_AUDIENCE, scopes: env.FFFLEET_OIDC_SCOPES || null }
+  : null;
+if (env.FFFLEET_OIDC_ISSUER && !oidc) throw new Error('FFFLEET_OIDC_ISSUER needs FFFLEET_OIDC_JWKS_URL and FFFLEET_OIDC_AUDIENCE');
+// Outgoing: registering with the orchestrator with this worker's own issuer client (scope fleet:work).
+const registerLogin = env.FFFLEET_WORKER_CLIENT_ID && env.FFFLEET_WORKER_CLIENT_SECRET && env.FFFLEET_OIDC_TOKEN_URL
+  ? createTokenProvider({
+      tokenUrl: env.FFFLEET_OIDC_TOKEN_URL,
+      resource: env.FFFLEET_OIDC_REGISTER_RESOURCE || undefined,
+      clientId: env.FFFLEET_WORKER_CLIENT_ID,
+      clientSecret: env.FFFLEET_WORKER_CLIENT_SECRET,
+      scope: env.FFFLEET_OIDC_REGISTER_SCOPE || 'fleet:work',
+    })
+  : null;
+
 const worker = createWorker({
+  oidc,
   executors,
   id: env.FFFLEET_WORKER_ID || undefined,
   port: Number(env.PORT ?? 5100),
@@ -37,7 +54,7 @@ const worker = createWorker({
   probe: list(env.FFFLEET_PROBE),
   probeIntervalMs: Number(env.FFFLEET_PROBE_INTERVAL_MS ?? 30000),
   orchestratorUrl: env.FFFLEET_ORCHESTRATOR_URL || null,
-  orchestratorToken: env.FFFLEET_WORKER_TOKEN || null,
+  orchestratorToken: registerLogin ?? (env.FFFLEET_WORKER_TOKEN || null),
   advertiseUrl: env.FFFLEET_ADVERTISE_URL || null,
   heartbeatMs: Number(env.FFFLEET_HEARTBEAT_MS ?? 5000),
   s3: s3ConfigFromEnv(env),

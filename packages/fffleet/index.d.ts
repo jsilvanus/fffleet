@@ -336,6 +336,10 @@ export interface FleetOptions {
   /** With `clientSecret`: log in at the orchestrator (POST /v1/auth/token) and refresh the token before it expires. */
   clientId?: string;
   clientSecret?: string;
+  /** With `clientId`/`clientSecret`: get tokens from this OAuth2 token endpoint (an external issuer) instead of the orchestrator's own. */
+  tokenUrl?: string;
+  /** Resource indicator (RFC 8707) sent with the token request, for issuers that bind tokens to an audience. */
+  tokenResource?: string;
   /** Narrow the token to some of the app's scopes, e.g. 'jobs'. */
   scope?: string;
   /** 'local' (default) runs a job here when the remote cannot be reached or answers 502/503. */
@@ -409,7 +413,7 @@ export class JobRecord {
 export function byPriority(a: JobRecord, b: JobRecord): number;
 export function pruneFinished(jobs: Map<string, JobRecord>, keep: number): void;
 
-export type Scope = 'jobs' | 'metrics' | 'admin';
+export type Scope = 'jobs' | 'metrics' | 'admin' | 'worker' | 'dispatch';
 export const SCOPES: readonly Scope[];
 /** Hashes a client secret for the clients file (`scrypt$...`). */
 export function hashSecret(secret: string): Promise<string>;
@@ -418,7 +422,12 @@ export function verifySecret(secret: string, stored: string | undefined): Promis
 export function generateSecret(): string;
 /** Gets tokens from an orchestrator and refreshes them before they expire. */
 export function createTokenProvider(opts: {
-  url: string;
+  /** The orchestrator; its /v1/auth/token is used unless `tokenUrl` is given. */
+  url?: string;
+  /** Any OAuth2 token endpoint (client credentials grant). */
+  tokenUrl?: string;
+  /** Resource indicator (RFC 8707). */
+  resource?: string;
   clientId: string;
   clientSecret: string;
   scope?: string;

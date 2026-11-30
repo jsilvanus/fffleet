@@ -5,10 +5,10 @@ import { createProviders } from './providers/index.js';
 import { openSqliteJobStore } from './job-store.js';
 import { serveUi } from './ui.js';
 import { randomUUID } from 'node:crypto';
-import { FleetError, JobRecord, byPriority, canonicalJson, followJobEvents, implicitRequirements, normalizeKinds, normalizeSlots, parseSpec, pruneFinished, resolveVariant, satisfies } from 'fffleet';
+import { FleetError, JobRecord, createTokenProvider, byPriority, canonicalJson, followJobEvents, implicitRequirements, normalizeKinds, normalizeSlots, parseSpec, pruneFinished, resolveVariant, satisfies } from 'fffleet';
 import {
   Registry, allowed, checkBearer, close, createApiHandler, createAuthenticator, createClientStore, createTokenSigner, createTokenVerifier,
-  bearerOf, getStream, issueToken, jobMetrics, listen, loadSigningKey, processMetrics, readBody, readJson, send, sendError,
+  bearerOf, createExternalIssuer, getStream, issueToken, jobMetrics, listen, loadSigningKey, processMetrics, readBody, readJson, send, sendError,
 } from 'fffleet/server';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -36,6 +36,10 @@ const REDISPATCH_DELAY_MS = 500;
  * @param {{ publicUrl: string | null, autoscale: object, pools: object[] } | null} [opts.scaling]  Where to start more workers (see loadConfig). Without it the pool is whatever registers.
  * @param {Record<string, object>} [opts.providers]   Provider instances by pool name, replacing the built-in ones (tests).
  * @param {Buffer | string | null} [opts.joinKey]    Key the workers' join secrets derive from. Default: the signing key's file contents, else random.
+ * @param {object | null} [opts.oidc]          Tokens from an external OIDC issuer (service tokens): { issuer, jwksUrl, audience, scopes?, workerIdPrefix?, dispatch?, fetch? }.
+ *   `audience` is this orchestrator's resource identifier. `scopes` maps external scope names to jobs/worker/dispatch/admin/metrics (default fleet:submit, fleet:work, fleet:dispatch, fleet:admin, fleet:metrics).
+ *   `workerIdPrefix`: a worker token may also register ids that start with it (otherwise the id must equal the token's `sub`).
+ *   `dispatch`: { tokenUrl, clientId, clientSecret, resource, scope? } the orchestrator logs in with to call workers that did not register with a long-lived secret; `resource` is the workers' audience.
  * @param {string | null} [opts.workerToken]    Bearer token workers register with; also sent to workers.
  * @param {number} [opts.heartbeatTimeoutMs]    A worker silent this long is dropped and its jobs fail.
  * @param {number} [opts.sweepMs]
@@ -61,6 +65,7 @@ export function createOrchestrator({
   placement: placementRules = [],
   providers: providerOverrides = {},
   joinKey = null,
+  oidc = null,
   workerToken = null,
   heartbeatTimeoutMs = 15000,
   sweepMs = 1000,
@@ -100,11 +105,45 @@ export function createOrchestrator({
   };
   const clientStore = createClientStore(clients);
   const signer = createTokenSigner({ privateKey: signingKey ?? loadSigningKey(signingKeyFile), ttlSeconds: tokenTtlSeconds });
-  const authenticate = createAuthenticator({
+  const external = oidc ? createExternalIssuer({ issuer: oidc.issuer, jwksUrl: oidc.jwksUrl, audience: oidc.audience, scopes: oidc.scopes, fetch: oidc.fetch }) : null;
+  const authenticateRaw = createAuthenticator({
     token,
     verify: clientStore ? createTokenVerifier({ getKey: kid => (kid === signer.kid ? signer.publicKey : null) }) : null,
     isActive: sub => clientStore?.has(sub) ?? false,
+    external,
   });
+  // A client id that exists in the clients file and also comes with a token from the issuer would share jobs: say so once.
+  const warnedIds = new Set();
+  const authenticate = async req => {
+    const who = await authenticateRaw(req);
+    if (who && external && clientStore?.has(who.sub) && !warnedIds.has(who.sub)) {
+      const given = bearerOf(req);
+      if (given && given.split('.').length === 3 && token !== given) {
+        try {
+          if (JSON.parse(Buffer.from(given.split('.')[1], 'base64url').toString('utf8')).iss === external.issuer) {
+            warnedIds.add(who.sub);
+            log(`client id "${who.sub}" exists in the clients file and in the external issuer: both owners are the same, so they share jobs`);
+          }
+        } catch {
+          // Not our concern here; the token was already accepted.
+        }
+      }
+    }
+    return who;
+  };
+  // The orchestrator calls workers that registered with an issuer token (which expires) with its own dispatch token.
+  const dispatchLogin = oidc?.dispatch ? createTokenProvider({ tokenUrl: oidc.dispatch.tokenUrl, resource: oidc.dispatch.resource, clientId: oidc.dispatch.clientId, clientSecret: oidc.dispatch.clientSecret, scope: oidc.dispatch.scope ?? 'fleet:dispatch', fetch: oidc.fetch }) : null;
+  let dispatchToken = null;
+  let dispatchTimer = null;
+  async function refreshDispatchToken() {
+    if (!dispatchLogin) return;
+    try {
+      dispatchToken = await dispatchLogin.get();
+    } catch (err) {
+      log(`dispatch login failed: ${err.message}`);
+    }
+  }
+  const workerIdAllowed = (who, id) => who.sub === id || (oidc?.workerIdPrefix ? id.startsWith(oidc.workerIdPrefix) : false);
 
   let autoscaler = null;
   const registry = new Registry();
@@ -152,9 +191,10 @@ export function createOrchestrator({
    * @typedef {JobRecord & { worker?: Worker | null, pool?: string, follow?: AbortController, assignedAt?: number, released?: boolean }} Job
    */
 
-  // A worker is called with the token it registered with: the shared worker token, or its own join secret.
+  // A worker is called with the secret it registered with (the shared worker token or its own join secret),
+  // else with the dispatch token, else with the shared worker token.
   const workerHeaders = (worker, extra = {}) => {
-    const t = worker?.token ?? workerToken;
+    const t = worker?.token ?? (dispatchToken || workerToken);
     return { ...extra, ...(t ? { authorization: `Bearer ${t}` } : {}) };
   };
 
@@ -584,13 +624,24 @@ export function createOrchestrator({
       try {
         const body = await readJson(req);
         const given = bearerOf(req);
-        // The shared worker token, or the join secret of a worker this orchestrator started itself.
-        const ok = checkBearer(req, workerToken) || (given && body && autoscaler?.acceptsJoin(body.id, given));
+        // The shared worker token (open when none is set and no issuer is configured), or the join secret of a
+        // worker this orchestrator started itself, or a token with the `worker` scope for this worker id.
+        let ok = (workerToken ? checkBearer(req, workerToken) : !oidc) || (given && body && autoscaler?.acceptsJoin(body.id, given));
+        let bearer = given;
+        if (!ok && given && body && typeof body.id === 'string') {
+          const who = await authenticate(req);
+          // Admin tokens (the static token, `admin` clients) never register workers, as before: workers get the `worker` scope.
+          if (who && who.scopes.has('worker') && !who.admin && workerIdAllowed(who, body.id)) {
+            ok = true;
+            // A token that expires is not kept: the worker is called with the dispatch token.
+            bearer = null;
+          }
+        }
         if (!ok) {
           send(res, 401, { error: { code: 'UNAUTHORIZED', message: 'missing or wrong worker token' } });
           return true;
         }
-        send(res, 200, register(body, given));
+        send(res, 200, register(body, bearer));
       } catch (err) {
         sendError(res, err);
       }
@@ -646,9 +697,16 @@ export function createOrchestrator({
     async start() {
       if (!jobStore && stateFile) jobStore = await openSqliteJobStore(stateFile);
       if (jobStore) restore();
+      if (oidc && scaling && !joinKey && !scaling.autoscale.joinSecret && scaling.pools.some(p => p.provider !== 'process')) {
+        throw new Error('with oidc enabled, autoscale.joinSecret (or joinKey) is required so autoscaled workers\' join secrets do not derive from the signing key');
+      }
       ({ server, url } = await listen(createApiHandler({ backend, authenticate, metrics: () => registry.render(), extraRoutes }), { port, host }));
       if (!token && !clientStore) log('no FFFLEET_TOKEN and no clients file: the job API is open to anyone who can reach it');
-      if ((token || clientStore) && !workerToken && !scaling) log('no FFFLEET_WORKER_TOKEN: anyone who can reach this orchestrator can register a worker and receive jobs (docs/security.md)');
+      if ((token || clientStore) && !oidc && !workerToken && !scaling) log('no FFFLEET_WORKER_TOKEN: anyone who can reach this orchestrator can register a worker and receive jobs (docs/security.md)');
+      if (oidc && !oidc.dispatch && !workerToken) log('oidc without dispatch credentials and without FFFLEET_WORKER_TOKEN: workers that register with an issuer token are called without credentials (see docs/security.md)');
+      await refreshDispatchToken();
+      dispatchTimer = setInterval(refreshDispatchToken, 30000);
+      dispatchTimer.unref?.();
       sweeper = setInterval(sweep, sweepMs);
       sweeper.unref?.();
       log(`fffleet-orchestrator listening on ${url}`);
@@ -682,6 +740,7 @@ export function createOrchestrator({
     async stop() {
       await autoscaler?.stop();
       clearInterval(sweeper);
+      clearInterval(dispatchTimer);
       clearTimeout(pumpTimer);
       for (const job of jobs.values()) job.follow?.abort();
       if (server) await close(server);

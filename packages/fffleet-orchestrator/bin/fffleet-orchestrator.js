@@ -27,7 +27,37 @@ if (configPath) {
   }
 }
 
+// Tokens from an external OIDC issuer (service tokens). FFFLEET_OIDC_AUDIENCE is this orchestrator's resource identifier.
+const oidc = env.FFFLEET_OIDC_ISSUER
+  ? {
+      issuer: env.FFFLEET_OIDC_ISSUER,
+      jwksUrl: env.FFFLEET_OIDC_JWKS_URL,
+      audience: env.FFFLEET_OIDC_AUDIENCE,
+      scopes: env.FFFLEET_OIDC_SCOPES || null,
+      workerIdPrefix: env.FFFLEET_OIDC_WORKER_ID_PREFIX || null,
+      // The orchestrator's own login for calling workers: FFFLEET_OIDC_DISPATCH_RESOURCE is the workers' audience.
+      dispatch: env.FFFLEET_OIDC_DISPATCH_CLIENT_ID
+        ? {
+            tokenUrl: env.FFFLEET_OIDC_TOKEN_URL,
+            clientId: env.FFFLEET_OIDC_DISPATCH_CLIENT_ID,
+            clientSecret: env.FFFLEET_OIDC_DISPATCH_CLIENT_SECRET,
+            resource: env.FFFLEET_OIDC_DISPATCH_RESOURCE || undefined,
+            scope: env.FFFLEET_OIDC_DISPATCH_SCOPE || undefined,
+          }
+        : null,
+    }
+  : null;
+if (oidc && !(oidc.jwksUrl && oidc.audience)) {
+  console.error('[fffleet-orchestrator] FFFLEET_OIDC_ISSUER needs FFFLEET_OIDC_JWKS_URL and FFFLEET_OIDC_AUDIENCE');
+  process.exit(1);
+}
+if (oidc?.dispatch && !(oidc.dispatch.tokenUrl && oidc.dispatch.clientSecret)) {
+  console.error('[fffleet-orchestrator] FFFLEET_OIDC_DISPATCH_CLIENT_ID needs FFFLEET_OIDC_TOKEN_URL and FFFLEET_OIDC_DISPATCH_CLIENT_SECRET');
+  process.exit(1);
+}
+
 const orchestrator = createOrchestrator({
+  oidc,
   scaling,
   placement,
   port: Number(env.PORT ?? 5000),

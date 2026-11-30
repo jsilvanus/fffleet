@@ -85,15 +85,17 @@ export class JobHandle extends EventEmitter {
  * @param {string} [opts.token]            A static bearer token.
  * @param {string} [opts.clientId]          With clientSecret: log in at the orchestrator (POST /v1/auth/token) instead of using a static token.
  * @param {string} [opts.clientSecret]
+ * @param {string} [opts.tokenUrl]          With clientId/clientSecret: an OAuth2 token endpoint of an external issuer instead of the orchestrator's.
+ * @param {string} [opts.tokenResource]     Resource indicator (RFC 8707) sent with the token request.
  * @param {string} [opts.scope]             Narrow the token to some of the client's scopes, e.g. 'jobs'.
  * @param {'local' | 'none'} [opts.fallback]
  * @param {ConstructorParameters<typeof JobManager>[0]} [opts.local]   Options for the local runner.
  * @param {typeof fetch} [opts.fetch]
  * @param {number} [opts.requestTimeoutMs]
  */
-export function createFleet({ url, token, clientId, clientSecret, scope, fallback = 'local', local = {}, fetch: f = globalThis.fetch, requestTimeoutMs = 10000 } = {}) {
+export function createFleet({ url, token, clientId, clientSecret, tokenUrl, tokenResource, scope, fallback = 'local', local = {}, fetch: f = globalThis.fetch, requestTimeoutMs = 10000 } = {}) {
   const base = url ? url.replace(/\/+$/, '') : null;
-  const login = base && clientId && clientSecret ? createTokenProvider({ url: base, clientId, clientSecret, scope, fetch: f, timeoutMs: requestTimeoutMs }) : null;
+  const login = (base || tokenUrl) && clientId && clientSecret ? createTokenProvider({ url: base, tokenUrl, resource: tokenResource, clientId, clientSecret, scope, fetch: f, timeoutMs: requestTimeoutMs }) : null;
   const authHeaders = async (refresh = false) => {
     if (login) return { authorization: `Bearer ${await login.get({ refresh })}` };
     return token ? { authorization: `Bearer ${token}` } : {};

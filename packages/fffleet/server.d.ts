@@ -21,6 +21,8 @@ export interface Principal {
   sub: string;
   scopes: Set<Scope>;
   admin: boolean;
+  /** Sees and controls every owner's jobs: `admin`, and `dispatch` (the orchestrator calling a worker). */
+  all: boolean;
 }
 
 export type Authenticator = (req: IncomingMessage) => Promise<Principal | null>;
@@ -73,14 +75,36 @@ export interface TokenSigner {
   jwks(): { keys: Record<string, unknown>[] };
 }
 export function createTokenSigner(opts: { privateKey: KeyObject | string; issuer?: string; ttlSeconds?: number }): TokenSigner;
-export function createTokenVerifier(opts: { getKey: (kid: string) => KeyObject | null | Promise<KeyObject | null>; issuer?: string }): (token: string) => Promise<{ sub: string; scope: string[]; exp: number } | null>;
+export function createTokenVerifier(opts: { getKey: (kid: string) => KeyObject | null | Promise<KeyObject | null>; issuer?: string; audience?: string | null; algorithms?: ('EdDSA' | 'RS256')[] }): (token: string) => Promise<{ sub: string; scope: string[]; exp: number } | null>;
 export function createRemoteKeySet(url: string, opts?: { fetch?: typeof fetch; minRefreshMs?: number }): (kid: string) => Promise<KeyObject | null>;
 export function createAuthenticator(opts: {
   token?: string | null;
   verify?: ((token: string) => Promise<{ sub: string; scope: string[] } | null>) | null;
   isActive?: (sub: string) => boolean;
+  /** Tokens from an external issuer; see `createExternalIssuer`. Revocation is the token's lifetime. */
+  external?: ExternalIssuer | null;
   open?: boolean;
 }): Authenticator;
+/** External scope names mapped to {@link Scope}s unless mapped otherwise. */
+export const DEFAULT_EXTERNAL_SCOPES: Readonly<Record<string, Scope>>;
+/** Parses `external=internal` pairs ("fleet:submit=jobs,fleet:work=worker"), an object or a Map; `null` gives the defaults. */
+export function parseScopeMap(spec?: string | Record<string, string> | Map<string, string> | null): Map<string, Scope>;
+export interface ExternalIssuerOptions {
+  issuer: string;
+  jwksUrl: string;
+  /** Expected `aud`: this surface's resource identifier. */
+  audience: string;
+  scopes?: string | Record<string, string> | Map<string, string>;
+  algorithms?: ('EdDSA' | 'RS256')[];
+  fetch?: typeof fetch;
+}
+export interface ExternalIssuer {
+  issuer: string;
+  audience: string;
+  scopeMap: Map<string, Scope>;
+  verify: (token: string) => Promise<{ sub: string; scope: string[]; exp: number } | null>;
+}
+export function createExternalIssuer(opts: ExternalIssuerOptions): ExternalIssuer;
 export interface ClientEntry {
   id: string;
   secretHash: string;
