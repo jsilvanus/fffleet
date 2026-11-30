@@ -70,7 +70,7 @@ Overflow is a **failure**: the job ends `failed` with error code `OUTPUT_TOO_LAR
 
 - Result shape in the snapshot: `{ name, uri: 'inline:', bytes, data }` for JSON, `{ name, uri: 'inline:', bytes, base64 }` otherwise. `bytes` is the size measured on disk.
 - The data is carried **only in the final event and the snapshot**. Progress events never carry it. The SSE stream stays small while the job runs.
-- The job record keeps the data only as long as the record itself (see Open questions on persistence).
+- Job snapshots are persisted across orchestrator restarts (decided by Juha, 2026-11-30), but the inline payload is **not** persisted. Only the final summary (state, error, outputs' `name`, `uri`, `bytes`, and the report's summary fields) is stored. A restart therefore never leaves a result without its summary, and the stored payload stays out of disk and backups. The content-derived `id` is kept, so a retry still returns the existing job.
 
 ### 4. Flash-analysis executor (`type: 'flash-analysis'`)
 
@@ -197,6 +197,6 @@ Nothing here has been run against a real fleet or real broadcast footage. The fl
 
 1. **Flash executor location.** Recommended: built into `fffleet-worker`, claimed when ffmpeg exists (small, reusable, public standard). Alternative: an external module loaded through `FFFLEET_EXECUTORS`, keeping the worker image unchanged.
 2. **Ceiling.** Recommended: default 1 MiB, ceiling 8 MiB. Higher only if a real report needs it.
-3. **Persistence.** Does the orchestrator keep job snapshots across restarts? If yes, inline data is stored too and needs the same retention as other job records. To be checked before implementation.
+3. **Persistence (decided).** Snapshots persist across restarts; the inline payload does not. Only the final summary is stored (see §3). Still to check before implementation: whether the orchestrator persists snapshots today and what its retention rule is.
 4. **Verdict owner.** Recommended: the executor reports facts (counts, intervals, the three-per-second flag) and the consumer decides. Alternative: a `passes` boolean in the report.
 5. **Sample rate.** 25 fps recommended for accuracy; the report size does not depend on it.
