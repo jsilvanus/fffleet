@@ -9,7 +9,20 @@
  * The built-in one is a SQLite file through `node:sqlite`, loaded only when asked for (Node 22.13 or later).
  */
 
+import { withoutInlinePayload } from 'fffleet';
+
 const FIELDS = ['state', 'workerId', 'createdAt', 'startedAt', 'finishedAt', 'progress', 'exitCode', 'error', 'outputs', 'stderrTail', 'seq', 'order', 'history'];
+
+/** Inline results (a report's `data`, a `base64` payload) are not persisted, in the outputs or in the event history. */
+function persistable(job) {
+  const data = {};
+  for (const key of FIELDS) data[key] = job[key];
+  if (Array.isArray(data.outputs)) data.outputs = data.outputs.map(withoutInlinePayload);
+  if (Array.isArray(data.history)) {
+    data.history = data.history.map(e => (Array.isArray(e.outputs) ? { ...e, outputs: e.outputs.map(withoutInlinePayload) } : e));
+  }
+  return data;
+}
 const SCHEMA_VERSION = 1;
 
 /** @param {string} file */
@@ -40,9 +53,7 @@ export async function openSqliteJobStore(file) {
 
   return {
     save(job) {
-      const data = { spec: job.spec };
-      for (const key of FIELDS) data[key] = job[key];
-      upsert.run(job.id, job.order, job.final ? 1 : 0, JSON.stringify(data));
+      upsert.run(job.id, job.order, job.final ? 1 : 0, JSON.stringify({ spec: job.spec, ...persistable(job) }));
     },
     loadAll() {
       const out = [];

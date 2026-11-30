@@ -1,6 +1,6 @@
 # Plan: inline results for batch jobs, and a flash-analysis executor
 
-Status: **draft for review. Nothing here is implemented.** Contract v1 stays; every change is additive.
+Status: **implemented on this branch, pending review.** Decisions from Juha (2026-11-30): 8 MiB ceiling, built-in flash executor, consumer owns the verdict, snapshots persist without the inline payload, content-derived ids kept. Contract v1 stays; every change is additive. Behaviour is documented in the README ("Inline results" and "Flash analysis").
 
 ## Problem
 
@@ -58,7 +58,7 @@ Placement: when a spec has an inline output, `validateSpec` adds `result:inline`
 
 | Limit | Default | Ceiling | Where enforced |
 |---|---|---|---|
-| Per output `maxBytes` | 1 MiB | worker `FFFLEET_INLINE_MAX_BYTES`, default ceiling 8 MiB | spec validation (422) and again after the run |
+| Per output `maxBytes` | 1 MiB | 8 MiB (a constant in `contract.js`, no env setting) | spec validation (422) and again after the run |
 | Total inline bytes held per job | the sum of its inline outputs' `maxBytes` | same ceiling | spec validation |
 | Snapshot list endpoint | no `data` | | `GET /v1/jobs` leaves inline data out; `GET /v1/jobs/:id` includes it |
 
@@ -82,7 +82,7 @@ Spec:
   type: 'flash-analysis',
   inputs: [{ name: 'video', uri: 'https://…' }],   // or file:, s3:; staged as for any batch job
   outputs: [{ name: 'report', uri: 'inline:', contentType: 'application/json', maxBytes: 262144 }],
-  flashAnalysis: {
+  'flash-analysis': {
     standard: 'wcag-2.3.1',  // the only value at first
     sampleFps: 25,           // frames per second sampled from the video
     width: 64,               // frames are scaled to this width (height keeps the aspect ratio, even)
@@ -137,7 +137,7 @@ const job = await fleet.submit({
   type: 'flash-analysis',
   inputs: [{ name: 'video', uri: presignedGetUrl }],
   outputs: [{ name: 'report', uri: 'inline:', contentType: 'application/json' }],
-  flashAnalysis: { standard: 'wcag-2.3.1', sampleFps: 25, width: 64 },
+  'flash-analysis': { standard: 'wcag-2.3.1', sampleFps: 25, width: 64 },
   timeoutMs: 900000,
 });
 // read the final event (the client's final-state wait), then:
