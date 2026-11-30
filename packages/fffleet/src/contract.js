@@ -27,8 +27,18 @@ export const PASSTHROUGH_SCHEMES = Object.freeze(['rtmp:', 'rtmps:', 'srt:', 'ud
  * s3://bucket/key is one object; s3://bucket/prefix/ (trailing slash) is an output folder.
  */
 export const OBJECT_SCHEMES = Object.freeze(['s3:']);
+/**
+ * Batch outputs only: the result comes back in the job snapshot instead of an endpoint.
+ * JSON (`contentType: application/json`) is returned as `data`, anything else as `base64`.
+ * A result over `maxBytes` fails the job with OUTPUT_TOO_LARGE; it is never truncated.
+ */
+export const INLINE_SCHEME = 'inline:';
+export const INLINE_DEFAULT_MAX_BYTES = 1024 * 1024;
+export const INLINE_MAX_BYTES = 8 * 1024 * 1024;
+/** Capability a worker reports when it can return inline outputs; jobs with one require it. */
+export const INLINE_CAPABILITY = 'result:inline';
 
-const ALL_SCHEMES = new Set([...FILE_SCHEMES, ...HTTP_SCHEMES, ...PASSTHROUGH_SCHEMES, ...OBJECT_SCHEMES]);
+const ALL_SCHEMES = new Set([...FILE_SCHEMES, ...HTTP_SCHEMES, ...PASSTHROUGH_SCHEMES, ...OBJECT_SCHEMES, INLINE_SCHEME]);
 
 const ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -117,6 +127,7 @@ export function validateSpec(input) {
   const inputs = normalizeEndpoints(s.inputs, 'inputs', err);
   const outputs = normalizeEndpoints(s.outputs, 'outputs', err);
   checkObjectEndpoints(s.kind, inputs, outputs, err);
+  if (s.kind === 'stream') outputs.forEach((o, i) => { if (isInline(o)) err(`outputs[${i}].uri`, 'inline: is only supported for batch jobs'); });
 
   // Set by a runner that applied a variant (see resolveVariant); a client does not send it.
   const variant = s.variant;
@@ -149,7 +160,7 @@ export function validateSpec(input) {
     priority,
     ...(workerPreference !== undefined ? { workerPreference: [...workerPreference] } : {}),
     owner,
-    requires: [...new Set(requires)].sort(),
+    requires: [...new Set([...requires, ...(hasInlineOutput(outputs, variants) ? [INLINE_CAPABILITY] : [])])].sort(),
     labels: { ...labels },
     timeoutMs,
     stdin,
@@ -286,8 +297,39 @@ function normalizeEndpoints(list, path, err) {
       if (typeof e.contentType !== 'string') err(`${p}.contentType`, 'must be a string');
       else out.contentType = e.contentType;
     }
+    if (url?.protocol === INLINE_SCHEME) {
+      if (path === 'inputs') err(`${p}.uri`, 'inline: is only valid for outputs');
+      const max = e.maxBytes ?? INLINE_DEFAULT_MAX_BYTES;
+      if (!Number.isInteger(max) || max < 1 || max > INLINE_MAX_BYTES) err(`${p}.maxBytes`, `must be an integer from 1 to ${INLINE_MAX_BYTES}`);
+      else out.maxBytes = max;
+    } else if (e.maxBytes !== undefined) {
+      err(`${p}.maxBytes`, 'is only valid on an inline: output');
+    }
     return out;
   });
+}
+
+/** True for an output whose result comes back inline. */
+export function isInline(endpoint) {
+  return typeof endpoint?.uri === 'string' && endpoint.uri.startsWith(INLINE_SCHEME);
+}
+
+/** Whether the base outputs or any variant's outputs return a result inline (such a job needs INLINE_CAPABILITY). */
+function hasInlineOutput(outputs, variants) {
+  return outputs.some(isInline) || (variants ?? []).some(v => (v.outputs ?? []).some(isInline));
+}
+
+/**
+ * The part of an output that is kept after the job ends (snapshots, lists, the orchestrator's state file):
+ * an inline result's `data` and `base64` are dropped, its size and type stay.
+ * @template {{ data?: unknown, base64?: string }} T
+ * @param {T} output
+ * @returns {Omit<T, 'data' | 'base64'>}
+ */
+export function withoutInlinePayload(output) {
+  if (!output || typeof output !== 'object' || (!('data' in output) && !('base64' in output))) return output;
+  const { data, base64, ...rest } = output;
+  return rest;
 }
 
 function checkObjectEndpoints(kind, inputs, outputs, err) {

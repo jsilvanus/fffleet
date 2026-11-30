@@ -163,8 +163,9 @@ export function createWorker({
     },
 
     async start() {
-      // type:ffmpeg and type:ffprobe come from detection, so a machine without ffmpeg does not claim it.
-      const types = Object.keys(manager.executors).filter(t => t !== 'ffmpeg' && t !== 'ffprobe').map(t => `type:${t}`);
+      // type:ffmpeg, type:ffprobe and type:flash-analysis come from detection, so a machine without ffmpeg does not claim them.
+      const builtIn = new Set(['ffmpeg', 'ffprobe', 'flash-analysis']);
+      const types = Object.keys(manager.executors).filter(t => !builtIn.has(t)).map(t => `type:${t}`);
       const schemes = manager.s3 ? ['scheme:s3'] : [];
       baseCapabilities = [...new Set([...(await detectCapabilities(ffmpegPath)), ...types, ...schemes, ...extraCapabilities])];
       await refreshProbes();

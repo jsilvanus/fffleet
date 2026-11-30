@@ -23,8 +23,10 @@ export interface Endpoint {
    * output folder) or a live scheme such as rtmp:, srt:, udp:.
    */
   uri: string;
-  /** Content-Type sent when an http(s) output is uploaded. */
+  /** Content-Type sent when an http(s) output is uploaded; for an inline: output, the type of its result. */
   contentType?: string;
+  /** inline: outputs only: the largest result accepted, in bytes (default 1 MiB, at most 8 MiB). A larger one fails the job. */
+  maxBytes?: number;
 }
 
 /** What a client submits. Only `kind` and `ffmpeg.args` are required. */
@@ -63,6 +65,8 @@ export interface JobSpecInput {
   ffmpeg?: { args: string[]; durationMs?: number | null };
   /** For `type: 'ffprobe'`: which sections to print (default format and streams). */
   ffprobe?: { show?: ('format' | 'streams' | 'chapters' | 'programs')[] };
+  /** For `type: 'flash-analysis'` (the payload is named after the type): see FlashAnalysisOptions. */
+  'flash-analysis'?: FlashAnalysisOptions;
   [section: string]: unknown;
 }
 
@@ -122,8 +126,24 @@ export interface OutputResult {
   name: string;
   uri: string;
   bytes: number | null;
-  /** Small results returned inline instead of written to an endpoint, e.g. an ffprobe job's JSON (`uri: 'inline:'`). */
+  /** The output's content type, when the spec gave one (inline: outputs and flash-analysis reports). */
+  contentType?: string;
+  /** Small JSON result returned inline (`uri: 'inline:'` with a JSON content type, or a probe/report). */
   data?: unknown;
+  /** Small non-JSON result returned inline, base64-encoded (`uri: 'inline:'`). */
+  base64?: string;
+}
+
+/** The `flash-analysis` payload of a `type: 'flash-analysis'` job. Reports facts; the verdict is the consumer's. */
+export interface FlashAnalysisOptions {
+  /** Only "wcag-2.3.1" for now. */
+  standard?: 'wcag-2.3.1';
+  /** Frames per second sampled from the video, 1 to 60 (default 25). */
+  sampleFps?: number;
+  /** Width the frames are scaled to before measuring, 16 to 512 (default 64). */
+  width?: number;
+  /** Only analyse the first N seconds of the input. */
+  maxSeconds?: number | null;
 }
 
 export interface JobEvent {
@@ -271,6 +291,18 @@ export function normalizeKinds(kinds?: JobKind[] | string): JobKind[];
 export function autoSlots(opts?: { cpus?: number; kinds?: JobKind[]; coresPerSlot?: number }): Record<string, number>;
 export function runFfmpegJob(spec: JobSpec & { id: string }, runtime: ExecutorRuntime): Promise<Required<ExecutorResult>>;
 export function runFfprobeJob(spec: JobSpec & { id: string }, runtime: ExecutorRuntime & { ffprobePath?: string }): Promise<Required<ExecutorResult>>;
+export function runFlashAnalysisJob(spec: JobSpec & { id: string }, runtime: ExecutorRuntime & { ffprobePath?: string }): Promise<Required<ExecutorResult>>;
+export function parseFlashOptions(input: unknown): Required<FlashAnalysisOptions>;
+export function buildReport(luma: number[], red: number[], options: Required<FlashAnalysisOptions>): Record<string, unknown>;
+export function flashesOf(series: number[], sampleFps: number): { start: number, end: number }[];
+export function frameMetrics(frame: Uint8Array, pixels: number): { luma: number, red: number };
+export const FLASH_STANDARD: 'wcag-2.3.1';
+export const INLINE_SCHEME: 'inline:';
+export const INLINE_CAPABILITY: 'result:inline';
+export const INLINE_DEFAULT_MAX_BYTES: number;
+export const INLINE_MAX_BYTES: number;
+export function isInline(endpoint: Endpoint): boolean;
+export function withoutInlinePayload<T extends { data?: unknown, base64?: string }>(output: T): Omit<T, 'data' | 'base64'>;
 
 export class JobHandle extends EventEmitter {
   readonly id: string;

@@ -9,6 +9,7 @@ import { createInputCache, parseSize } from './input-cache.js';
 import { createS3Client } from './s3.js';
 import { runFfmpegJob } from './executor.js';
 import { runFfprobeJob } from './ffprobe.js';
+import { runFlashAnalysisJob } from './flash-analysis.js';
 import { FleetError, JobRecord, byPriority, pruneFinished } from './job-record.js';
 
 /**
@@ -63,7 +64,7 @@ export class JobManager extends EventEmitter {
     this.maxQueued = maxQueued;
     this.keepFinished = keepFinished;
     this.progressIntervalMs = progressIntervalMs;
-    this.executors = { ffmpeg: runFfmpegJob, ffprobe: runFfprobeJob, ...executors };
+    this.executors = { ffmpeg: runFfmpegJob, ffprobe: runFfprobeJob, 'flash-analysis': runFlashAnalysisJob, ...executors };
     this.workerId = workerId;
     this.capabilities = capabilities;
     this.fetch = fetchImpl;

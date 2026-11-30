@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { INLINE_CAPABILITY } from './contract.js';
 import { siblingProbe } from './ffprobe.js';
 
 const run = promisify(execFile);
@@ -27,6 +28,10 @@ export async function detectCapabilities(ffmpegPath = 'ffmpeg') {
   if (version) caps.add('type:ffmpeg');
   if (await out(siblingProbe(ffmpegPath), ['-hide_banner', '-version'])) caps.add('type:ffprobe');
   if (v) caps.add(`ffmpeg:${v[1]}.${v[2]}`);
+  // Built-in flash-analysis runs ffmpeg, so it is claimed only where ffmpeg is.
+  if (v) caps.add('type:flash-analysis');
+  // Inline outputs are part of this package's contract, so every build that has this module returns them.
+  caps.add(INLINE_CAPABILITY);
 
   // " T.. ass               V->V       Render ASS subtitles..."
   for (const line of (await out(ffmpegPath, ['-hide_banner', '-filters'])).split('\n')) {

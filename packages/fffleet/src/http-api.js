@@ -1,11 +1,18 @@
 import { createServer } from 'node:http';
 import { createAuthenticator, sameSecret } from './auth.js';
+import { withoutInlinePayload } from './contract.js';
 import { FleetError } from './job-record.js';
 import { METRICS_CONTENT_TYPE } from './metrics.js';
 
 const JSON_LIMIT = 1024 * 1024;
 const STDIN_LIMIT = 1024 * 1024;
 const SSE_KEEPALIVE_MS = 15000;
+
+/** A job as a list entry: its inline outputs keep their size and type, not their payload. */
+function withoutListPayloads(job) {
+  if (!Array.isArray(job?.outputs)) return job;
+  return { ...job, outputs: job.outputs.map(withoutInlinePayload) };
+}
 
 /**
  * @typedef {object} JobBackend
@@ -60,7 +67,8 @@ export function createApiHandler({ backend, token = null, authenticate = createA
           // 201: took a slot (or was handed to a worker) now; 202: waiting in the queue; 200: already known.
           return send(res, created ? ((queued ?? job.state === 'queued') ? 202 : 201) : 200, job);
         }
-        if (req.method === 'GET') return send(res, 200, { jobs: backend.list().filter(mine) });
+        // Lists carry no inline payloads: a report can be large, and the job's own snapshot has it.
+        if (req.method === 'GET') return send(res, 200, { jobs: backend.list().filter(mine).map(withoutListPayloads) });
       }
 
       const m = url.pathname.match(/^\/v1\/jobs\/([^/]+)(\/events|\/stdin|\/stdin\/close|\/stdout)?$/);

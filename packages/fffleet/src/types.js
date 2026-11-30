@@ -8,6 +8,7 @@
  * @property {string} name   Referenced from args as {{input:name}} or {{output:name}}.
  * @property {string} uri    file:, http(s): or a passthrough scheme such as rtmp:.
  * @property {string} [contentType]
+ * @property {number} [maxBytes]   inline: outputs only: the largest result accepted.
  *
  * @typedef {object} JobSpec
  * @property {1} contract
@@ -43,7 +44,9 @@
  * @property {string} name
  * @property {string} uri
  * @property {number | null} bytes
- * @property {unknown} [data]   Small result returned inline (an ffprobe job's JSON, `uri: 'inline:'`).
+ * @property {string} [contentType]
+ * @property {unknown} [data]    Small JSON result returned inline (`uri: 'inline:'`).
+ * @property {string} [base64]   Small non-JSON result returned inline.
  *
  * @typedef {object} JobEvent
  * @property {string} jobId

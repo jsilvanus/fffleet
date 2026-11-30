@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { mkdir, open, readdir, stat } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { HTTP_SCHEMES, resolvePlaceholders } from './contract.js';
+import { HTTP_SCHEMES, INLINE_SCHEME, resolvePlaceholders } from './contract.js';
 import { FleetError } from './job-record.js';
 import { createProgressParser } from './progress.js';
 import { parseS3Uri } from './s3.js';
@@ -76,6 +76,12 @@ export async function runFfmpegJob(spec, rt) {
       await mkdir(folder ? path : dirname(path), { recursive: true });
       outputs.push({ name: output.name, uri: output.uri, local: path, upload: 's3', folder, contentType: output.contentType });
       values.output[output.name] = path;
+    } else if (url.protocol === INLINE_SCHEME) {
+      // Written to scratch and read back into the snapshot once ffmpeg is done (see readInlineOutput).
+      const path = join(rt.workDir, 'out', `${output.name}.bin`);
+      await mkdir(dirname(path), { recursive: true });
+      outputs.push({ name: output.name, uri: output.uri, local: path, upload: false, inline: { maxBytes: output.maxBytes, contentType: output.contentType } });
+      values.output[output.name] = path;
     } else {
       outputs.push({ name: output.name, uri: output.uri, local: null, upload: false });
       values.output[output.name] = output.uri;
@@ -107,6 +113,10 @@ export async function runFfmpegJob(spec, rt) {
   const results = [];
   if (outputs.some(o => o.upload)) rt.setState('uploading');
   for (const o of outputs) {
+    if (o.inline) {
+      results.push(await readInlineOutput(o, { exitCode, stderrTail }));
+      continue;
+    }
     let bytes = null;
     if (o.local) {
       try {
@@ -124,7 +134,39 @@ export async function runFfmpegJob(spec, rt) {
   return { exitCode, outputs: results, stderrTail };
 }
 
-async function stageInput(input, { batch, rt, doFetch }) {
+/**
+ * Reads an inline output back from its scratch file, enforcing its size limit. The file is removed.
+ * JSON becomes `data`, anything else `base64`.
+ */
+export async function readInlineOutput(o, { exitCode, stderrTail }) {
+  let size;
+  try {
+    size = (await stat(o.local)).size;
+  } catch {
+    throw new FleetError('OUTPUT_MISSING', `ffmpeg did not write output "${o.name}"`, { details: { exitCode, stderrTail } });
+  }
+  const { maxBytes, contentType } = o.inline;
+  if (size > maxBytes) {
+    throw new FleetError('OUTPUT_TOO_LARGE', `output "${o.name}" is ${size} bytes; its limit is ${maxBytes}`, { details: { bytes: size, maxBytes } });
+  }
+  const buffer = await readFile(o.local);
+  await rm(o.local, { force: true });
+  const result = { name: o.name, uri: o.uri, bytes: size };
+  if (contentType) result.contentType = contentType;
+  const type = (contentType ?? '').split(';')[0].trim().toLowerCase();
+  if (type === 'application/json' || type.endsWith('+json')) {
+    try {
+      result.data = JSON.parse(buffer.toString('utf8'));
+    } catch {
+      throw new FleetError('OUTPUT_INVALID', `output "${o.name}" is not valid JSON`);
+    }
+  } else {
+    result.base64 = buffer.toString('base64');
+  }
+  return result;
+}
+
+export async function stageInput(input, { batch, rt, doFetch }) {
   const url = new URL(input.uri);
   if (url.protocol === 'file:') {
     const path = fileURLToPath(url);
