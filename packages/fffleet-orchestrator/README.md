@@ -18,7 +18,11 @@ docker run -p 5000:5000 -e FFFLEET_TOKEN=... -e FFFLEET_WORKER_TOKEN=... ghcr.io
 | `FFFLEET_CLIENTS_FILE` | | Apps that may log in (`POST /v1/auth/token`). Add one with `fffleet-orchestrator add-client <id> --scope jobs`. |
 | `FFFLEET_SIGNING_KEY_FILE` | | Ed25519 key for tokens, created when missing. Without it tokens end at a restart. |
 | `FFFLEET_TOKEN_TTL_SECONDS` | `3600` | |
-| `FFFLEET_WORKER_TOKEN` | | Token workers register with. The orchestrator also sends it when it calls workers. |
+| `FFFLEET_WORKER_TOKEN` | | Token workers register with. The orchestrator also sends it when it calls workers. With an issuer configured and no worker token, only issuer tokens with the `worker` scope and autoscaled workers' join secrets may register. |
+| `FFFLEET_OIDC_ISSUER`, `FFFLEET_OIDC_JWKS_URL`, `FFFLEET_OIDC_AUDIENCE` | | Also accept tokens (RS256 or EdDSA) from an external OIDC issuer: expected `iss`, where its public keys are, and this orchestrator's resource identifier (`aud`). See [External issuer](https://github.com/jsilvanus/fffleet#external-issuer-service-tokens). |
+| `FFFLEET_OIDC_SCOPES` | `fleet:submit=jobs,fleet:work=worker,fleet:dispatch=dispatch,fleet:admin=admin,fleet:metrics=metrics` | Issuer scope names to fffleet scopes (`external=internal`, comma separated). |
+| `FFFLEET_OIDC_WORKER_ID_PREFIX` | | A `worker` token may also register worker ids that start with this (otherwise the id must equal the token's `sub`). |
+| `FFFLEET_OIDC_TOKEN_URL`, `FFFLEET_OIDC_DISPATCH_CLIENT_ID`, `FFFLEET_OIDC_DISPATCH_CLIENT_SECRET`, `FFFLEET_OIDC_DISPATCH_RESOURCE` | | The orchestrator's own login for calling workers that registered with an issuer token (scope `fleet:dispatch`, `FFFLEET_OIDC_DISPATCH_SCOPE` to change it; the resource is the workers' audience). |
 | `FFFLEET_HEARTBEAT_TIMEOUT_MS` | `15000` | |
 | `FFFLEET_MAX_QUEUED` | `1000` | Above this, submissions get 503. |
 | `FFFLEET_STATE_FILE` | | SQLite file that keeps jobs across restarts (needs Node 22.13 or later; the Docker image has it). Without it a restart forgets the queue. |

@@ -1,6 +1,6 @@
 # Plan: tokens from an external OIDC issuer (service tokens) for the orchestrator and workers
 
-Status: **plan only, nothing built.** Written 2026-11-30. Contract v1 does not change; everything here is additive and opt-in.
+Status: **E1 to E5 built** (opt-in `FFFLEET_OIDC_*`, see the README "External issuer"); E6 is operator work. Written 2026-11-30. Contract v1 does not change; everything here is additive and opt-in.
 
 ## Why
 

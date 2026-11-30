@@ -2,7 +2,7 @@ import { hostname } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { JobManager, detectCapabilities, parseProbes, probeCapabilities } from 'fffleet';
 import {
-  Registry, close, createApiHandler, createAuthenticator, createRemoteKeySet, createTokenVerifier,
+  Registry, close, createApiHandler, createAuthenticator, createExternalIssuer, createRemoteKeySet, createTokenVerifier,
   hostMetrics, jobMetrics, listen, procStats, processMetrics,
 } from 'fffleet/server';
 
@@ -33,6 +33,8 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
  * @param {number} [opts.progressIntervalMs]
  * @param {Record<string, Function>} [opts.executors]  Extra job types: type -> (spec, runtime) => Promise<result>.
  * @param {object | null} [opts.s3]                   S3 settings (see s3ConfigFromEnv); adds the scheme:s3 capability.
+ * @param {object | null} [opts.oidc]               Tokens from an external OIDC issuer: { issuer, jwksUrl, audience, scopes?, fetch? }. `audience` is this worker's resource identifier; the orchestrator's dispatch token must carry the `dispatch` scope for it.
+ * @param {string | { get(): Promise<string> } | null} [opts.orchestratorToken]  Worker token, or a token provider (createTokenProvider) that is asked for a fresh token on every registration and heartbeat.
  * @param {(msg: string) => void} [opts.log]
  */
 export function createWorker({
@@ -41,6 +43,7 @@ export function createWorker({
   host = '0.0.0.0',
   token = null,
   keysUrl = null,
+  oidc = null,
   slots = { default: 2 },
   kinds = undefined,
   ffmpegPath = 'ffmpeg',
@@ -80,7 +83,8 @@ export function createWorker({
   const authenticate = createAuthenticator({
     token,
     verify: keysUrl ? createTokenVerifier({ getKey: createRemoteKeySet(keysUrl) }) : null,
-    open: !token && !keysUrl,
+    external: oidc ? createExternalIssuer({ issuer: oidc.issuer, jwksUrl: oidc.jwksUrl, audience: oidc.audience, scopes: oidc.scopes, fetch: oidc.fetch }) : null,
+    open: !token && !keysUrl && !oidc,
   });
 
   const registry = new Registry();
@@ -133,9 +137,10 @@ export function createWorker({
   };
 
   async function register() {
+    const bearer = typeof orchestratorToken === 'object' && orchestratorToken ? await orchestratorToken.get() : orchestratorToken;
     const res = await fetch(`${orchestratorUrl.replace(/\/+$/, '')}/v1/workers/register`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(orchestratorToken ? { authorization: `Bearer ${orchestratorToken}` } : {}) },
+      headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
       body: JSON.stringify({ id, url: advertiseUrl ?? url, slots: manager.slots, kinds: manager.kinds, capabilities, version: VERSION, active: manager.activeIds() }),
       signal: AbortSignal.timeout(5000),
     });
@@ -175,7 +180,7 @@ export function createWorker({
         probeTimer.unref?.();
       }
       ({ server, url } = await listen(createApiHandler({ backend, authenticate, metrics: () => registry.render() }), { port, host }));
-      if (!token && !keysUrl && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
+      if (!token && !keysUrl && !oidc && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
         log('no FFFLEET_TOKEN or FFFLEET_WORKER_TOKEN: anyone who can reach this port can run ffmpeg as this user (docs/security.md)');
       }
       log(`fffleet-worker ${id} listening on ${url} with slots ${JSON.stringify(manager.slots)} for ${manager.kinds.join(' and ')} jobs`);

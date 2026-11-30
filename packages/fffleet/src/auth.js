@@ -7,8 +7,21 @@ import { FleetError } from './job-record.js';
 
 const scryptAsync = promisify(scrypt);
 
-/** `jobs`: submit and see your own jobs. `metrics`: /metrics and service discovery. `admin`: everything, all owners. */
-export const SCOPES = ['jobs', 'metrics', 'admin'];
+/**
+ * `jobs`: submit and see your own jobs. `metrics`: /metrics and service discovery. `admin`: everything, all owners.
+ * `worker`: register a worker and send heartbeats, nothing else. `dispatch`: call a worker's job API for every
+ * owner (held by the orchestrator only).
+ */
+export const SCOPES = ['jobs', 'metrics', 'admin', 'worker', 'dispatch'];
+
+/** External (issuer) scope names mapped to the scopes above unless the operator maps them differently. */
+export const DEFAULT_EXTERNAL_SCOPES = Object.freeze({
+  'fleet:submit': 'jobs',
+  'fleet:work': 'worker',
+  'fleet:dispatch': 'dispatch',
+  'fleet:admin': 'admin',
+  'fleet:metrics': 'metrics',
+});
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 32 };
 const LEEWAY_S = 30;
 
@@ -92,9 +105,11 @@ export function createTokenSigner({ privateKey, issuer = 'fffleet', ttlSeconds =
 
 /**
  * Verifies tokens. `getKey(kid)` returns a public KeyObject or null.
+ * Only the algorithms in `algorithms` are accepted (default EdDSA, fffleet's own tokens; an external
+ * issuer's tokens are typically `['RS256']`). With `audience` the token's `aud` must contain it.
  * @returns {(token: string) => Promise<{ sub: string, scope: string[], exp: number } | null>}
  */
-export function createTokenVerifier({ getKey, issuer = 'fffleet' }) {
+export function createTokenVerifier({ getKey, issuer = 'fffleet', audience = null, algorithms = ['EdDSA'] }) {
   return async token => {
     const parts = String(token).split('.');
     if (parts.length !== 3) return null;
@@ -105,19 +120,37 @@ export function createTokenVerifier({ getKey, issuer = 'fffleet' }) {
     } catch {
       return null;
     }
-    if (header?.alg !== 'EdDSA' || typeof header.kid !== 'string') return null;
+    if (!algorithms.includes(header?.alg) || typeof header.kid !== 'string') return null;
     const key = await getKey(header.kid);
     if (!key) return null;
-    if (!verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), key, Buffer.from(parts[2], 'base64url'))) return null;
+    const data = Buffer.from(`${parts[0]}.${parts[1]}`);
+    const sig = Buffer.from(parts[2], 'base64url');
+    let ok = false;
+    try {
+      if (header.alg === 'EdDSA') ok = key.asymmetricKeyType === 'ed25519' && verify(null, data, key, sig);
+      else if (header.alg === 'RS256') ok = key.asymmetricKeyType === 'rsa' && verify('sha256', data, key, sig);
+    } catch {
+      ok = false;
+    }
+    if (!ok) return null;
     const now = Math.floor(Date.now() / 1000);
     if (claims.iss !== issuer || typeof claims.sub !== 'string' || typeof claims.exp !== 'number' || claims.exp + LEEWAY_S < now) return null;
-    return { sub: claims.sub, scope: String(claims.scope ?? '').split(' ').filter(Boolean), exp: claims.exp };
+    if (typeof claims.nbf === 'number' && claims.nbf - LEEWAY_S > now) return null;
+    if (audience) {
+      const aud = [].concat(claims.aud ?? []);
+      if (!aud.includes(audience)) return null;
+    }
+    // `scope` is a space-separated string (RFC 8693) or, with some issuers, `scp`/`scope` as an array.
+    const raw = claims.scope ?? claims.scp ?? '';
+    const scope = (Array.isArray(raw) ? raw : String(raw).split(' ')).filter(Boolean);
+    return { sub: claims.sub, scope, exp: claims.exp };
   };
 }
 
 /**
- * Fetches public keys from a JWK Set URL (an orchestrator's /v1/auth/keys) and caches them.
- * An unknown key id triggers a refetch at most every `minRefreshMs`.
+ * Fetches public keys from a JWK Set URL (an orchestrator's /v1/auth/keys, or an external issuer's) and caches them.
+ * Ed25519 and RSA keys are read. An unknown key id triggers a refetch at most every `minRefreshMs`.
+ * A failed refetch keeps the keys already cached, so a short outage of the issuer does not stop verification.
  */
 export function createRemoteKeySet(url, { fetch: f = globalThis.fetch, minRefreshMs = 30000 } = {}) {
   let keys = new Map();
@@ -128,7 +161,16 @@ export function createRemoteKeySet(url, { fetch: f = globalThis.fetch, minRefres
     const res = await f(url, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) throw new Error(`key set returned HTTP ${res.status}`);
     const body = await res.json();
-    keys = new Map((body.keys ?? []).filter(k => k.kty === 'OKP' && k.crv === 'Ed25519').map(k => [k.kid, createPublicKey({ key: k, format: 'jwk' })]));
+    const next = new Map();
+    for (const k of body.keys ?? []) {
+      if (typeof k.kid !== 'string' || k.use === 'enc' || !((k.kty === 'OKP' && k.crv === 'Ed25519') || k.kty === 'RSA')) continue;
+      try {
+        next.set(k.kid, createPublicKey({ key: k, format: 'jwk' }));
+      } catch {
+        // A malformed key is skipped; the others still work.
+      }
+    }
+    keys = next;
   }
   return async kid => {
     if (!keys.has(kid) && Date.now() - fetchedAt >= minRefreshMs) {
@@ -141,14 +183,16 @@ export function createRemoteKeySet(url, { fetch: f = globalThis.fetch, minRefres
 
 /**
  * Who a request is from. `scopes` decide what it may do; `admin` sees and controls every owner's jobs.
- * @typedef {{ sub: string, scopes: Set<string>, admin: boolean }} Principal
+ * @typedef {{ sub: string, scopes: Set<string>, admin: boolean, all: boolean }} Principal
+ * `all`: sees and controls every owner's jobs (`admin`, and `dispatch`, which is the orchestrator calling a worker).
  */
 
 /** @returns {Principal} */
 export function principal(sub, scopes) {
   const set = new Set(scopes);
   if (set.has('admin')) for (const s of SCOPES) set.add(s);
-  return { sub, scopes: set, admin: set.has('admin') };
+  if (set.has('dispatch')) set.add('jobs');
+  return { sub, scopes: set, admin: set.has('admin'), all: set.has('admin') || set.has('dispatch') };
 }
 
 /** The principal used when no authentication is configured: everything is allowed. */
@@ -166,21 +210,81 @@ export function sameSecret(a, b) {
 }
 
 /**
+ * Parses `external=internal` pairs ("fleet:submit=jobs,fleet:work=worker") into a map.
+ * Accepts a string, an object or a Map; `null` gives the defaults. Unknown internal scopes are an error.
+ * @returns {Map<string, string>}
+ */
+export function parseScopeMap(spec = null) {
+  let entries;
+  if (spec instanceof Map) entries = [...spec];
+  else if (spec && typeof spec === 'object') entries = Object.entries(spec);
+  else if (typeof spec === 'string' && spec.trim()) entries = spec.split(',').map(p => p.trim()).filter(Boolean).map(p => p.split('=').map(x => x.trim()));
+  else entries = Object.entries(DEFAULT_EXTERNAL_SCOPES);
+  const map = new Map();
+  for (const [from, to] of entries) {
+    if (!from || !SCOPES.includes(to)) throw new Error(`scope map: "${from}=${to}" must map to one of ${SCOPES.join(', ')}`);
+    map.set(from, to);
+  }
+  return map;
+}
+
+/**
+ * Settings for tokens from an external OIDC issuer (a service-token provider), RS256 or EdDSA.
+ * @typedef {object} ExternalIssuer
+ * @property {string} issuer       Expected `iss`.
+ * @property {string} jwksUrl      Where the public keys are.
+ * @property {string} audience     Expected `aud` (this surface's resource identifier).
+ * @property {string | object | Map<string, string>} [scopes]   External scope name to internal scope (see parseScopeMap).
+ * @property {typeof globalThis.fetch} [fetch]
+ */
+
+/**
+ * Builds the `external` option of createAuthenticator from ExternalIssuer settings.
+ * @param {ExternalIssuer} opts
+ */
+export function createExternalIssuer({ issuer, jwksUrl, audience, scopes = null, fetch: f = globalThis.fetch, algorithms = ['RS256', 'EdDSA'] }) {
+  if (!issuer || !jwksUrl || !audience) throw new Error('an external issuer needs issuer, jwksUrl and audience');
+  return {
+    issuer,
+    audience,
+    scopeMap: parseScopeMap(scopes),
+    verify: createTokenVerifier({ getKey: createRemoteKeySet(jwksUrl, { fetch: f }), issuer, audience, algorithms }),
+  };
+}
+
+function peekIssuer(jwt) {
+  try {
+    return JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'))?.iss ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Builds an authenticator: a function from a request to a Principal, or null when the request
  * carries no valid credentials.
  * @param {object} opts
  * @param {string | null} [opts.token]        A static token that is granted `admin`.
  * @param {((token: string) => Promise<{ sub: string, scope: string[] } | null>) | null} [opts.verify]
  * @param {(sub: string) => boolean} [opts.isActive]   Rejects tokens of clients that were removed.
+ * @param {ReturnType<typeof createExternalIssuer> | null} [opts.external]  Tokens from an external issuer. Revocation is the token's lifetime (no `isActive` check).
  * @param {boolean} [opts.open]               Without any credentials configured, allow everything.
  */
-export function createAuthenticator({ token = null, verify: verifyToken = null, isActive = () => true, open = !token && !verifyToken }) {
+export function createAuthenticator({ token = null, verify: verifyToken = null, isActive = () => true, external = null, open = !token && !verifyToken && !external }) {
   return async req => {
     if (open) return OPEN;
     const given = bearerOf(req);
     if (!given) return null;
     if (token && sameSecret(given, token)) return principal('admin', ['admin']);
-    if (!verifyToken || given.split('.').length !== 3) return null;
+    if (given.split('.').length !== 3) return null;
+    // The issuer is read from the unverified payload only to choose which verifier runs; nothing is trusted before its signature is checked.
+    if (external && peekIssuer(given) === external.issuer) {
+      const claims = await external.verify(given);
+      if (!claims) return null;
+      const scopes = claims.scope.map(s => external.scopeMap.get(s)).filter(Boolean);
+      return principal(claims.sub, scopes);
+    }
+    if (!verifyToken) return null;
     const claims = await verifyToken(given);
     if (!claims || !isActive(claims.sub)) return null;
     return principal(claims.sub, claims.scope.filter(s => SCOPES.includes(s)));
@@ -270,16 +374,17 @@ function oauthError(status, error, description, basic = false) {
 }
 
 /**
- * Client side: gets tokens from an orchestrator and refreshes them before they expire.
+ * Client side: gets tokens from an orchestrator (`url`, its /v1/auth/token) or from any OAuth2 token endpoint (`tokenUrl`,
+ * optionally with a `resource` indicator, RFC 8707) and refreshes them before they expire.
  * @returns {{ get: (opts?: { refresh?: boolean }) => Promise<string> }}
  */
-export function createTokenProvider({ url, clientId, clientSecret, scope, fetch: f = globalThis.fetch, timeoutMs = 10000 }) {
+export function createTokenProvider({ url, tokenUrl, resource, clientId, clientSecret, scope, fetch: f = globalThis.fetch, timeoutMs = 10000 }) {
   let token = null;
   let expiresAt = 0;
   let pending = null;
   async function fetchToken() {
-    const body = new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret, ...(scope ? { scope } : {}) });
-    const res = await f(`${url.replace(/\/+$/, '')}/v1/auth/token`, {
+    const body = new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret, ...(scope ? { scope } : {}), ...(resource ? { resource } : {}) });
+    const res = await f(tokenUrl ?? `${url.replace(/\/+$/, '')}/v1/auth/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body,

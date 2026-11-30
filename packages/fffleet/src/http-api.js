@@ -56,13 +56,13 @@ export function createApiHandler({ backend, token = null, authenticate = createA
         return res.end(text);
       }
       if (!allowed(res, who, 'jobs')) return;
-      const mine = job => job && (who.admin || job.owner === who.sub) ? job : null;
+      const mine = job => job && (who.all || job.owner === who.sub) ? job : null;
 
       if (url.pathname === '/v1/capabilities' && req.method === 'GET') return send(res, 200, await backend.capabilities());
       if (url.pathname === '/v1/jobs') {
         if (req.method === 'POST') {
           const input = await readJson(req);
-          if (!who.admin && input && typeof input === 'object' && !Array.isArray(input)) input.owner = who.sub;
+          if (!who.all && input && typeof input === 'object' && !Array.isArray(input)) input.owner = who.sub;
           const { created, queued, job } = await backend.submit(input);
           // 201: took a slot (or was handed to a worker) now; 202: waiting in the queue; 200: already known.
           return send(res, created ? ((queued ?? job.state === 'queued') ? 202 : 201) : 200, job);

@@ -28,7 +28,7 @@ None of this is a bug; it is the contract. It means:
 |---|---|---|
 | Worker API | **Yes**, when neither `FFFLEET_TOKEN` nor `FFFLEET_WORKER_TOKEN` is set. | Set a token. The worker logs a warning when open and listening beyond loopback. |
 | Orchestrator job API | **Yes**, when neither `FFFLEET_TOKEN` nor a clients file is set (it logs this). | Set `FFFLEET_TOKEN` and/or `FFFLEET_CLIENTS_FILE`. |
-| `POST /v1/workers/register` | **Yes**, when `FFFLEET_WORKER_TOKEN` is not set, *even if the job API is protected*. Anyone who can reach the orchestrator could then register a worker and be sent jobs (and the specs in them). | Always set `FFFLEET_WORKER_TOKEN`. The orchestrator logs a warning when auth is on and the worker token is missing. |
+| `POST /v1/workers/register` | **Yes**, when neither `FFFLEET_WORKER_TOKEN` nor an external issuer is set, *even if the job API is protected*. Anyone who can reach the orchestrator could then register a worker and be sent jobs (and the specs in them). | Always set `FFFLEET_WORKER_TOKEN`. The orchestrator logs a warning when auth is on and the worker token is missing. |
 | `GET /v1/health`, `GET /v1/auth/keys` | Yes, by design (no secrets). | n/a |
 
 The defaults bind `0.0.0.0` so containers work. Outside containers, set `HOST=127.0.0.1` (or a private interface) unless you mean to expose the port.
@@ -40,6 +40,17 @@ The defaults bind `0.0.0.0` so containers work. Outside containers, set `HOST=12
 - The **worker token** grants admin on workers. It is held by the orchestrator and by workers, never by apps.
 - Autoscaled workers get their own join secrets, not the worker token.
 - Comparison of static tokens is constant-time up to length.
+
+### External issuer tokens
+
+With `FFFLEET_OIDC_*` set, the orchestrator and workers also accept tokens from an external OIDC issuer (see the README, "External issuer"). What changes for security:
+
+- Splits the shared worker token: registering a worker needs `worker`, calling a worker needs `dispatch` for the worker's audience, submitting needs `jobs`. A leaked submit token cannot join the fleet and a leaked worker credential cannot submit jobs. One worker host is one issuer client, so a lost machine is revoked alone.
+- Verification checks signature, `iss`, `aud`, `exp`, `nbf` and an algorithm allow-list (RS256, EdDSA). A token minted for one audience is refused on the other surface.
+- **Revocation is the token lifetime** (the issuer's, typically minutes) plus removing the client at the issuer; there is no `isActive` check as for local logins. Keep `admin` on the static token or local logins if that is too slow.
+- `dispatch` sees and controls every owner's jobs on the surface whose audience it was minted for. Give it to the orchestrator only.
+- With an issuer configured and no `FFFLEET_WORKER_TOKEN`, registration is closed to anonymous workers; only `worker` tokens (worker id = the token's `sub`, or the configured prefix) and autoscaled join secrets get in. Admin tokens never register workers.
+- Autoscaled cloud workers should not carry an issuer client secret (it would sit in cloud-init `user_data`): they keep their per-worker join secrets, and `autoscale.joinSecret` becomes mandatory so those secrets no longer derive from the signing key.
 
 ### Isolation between apps
 

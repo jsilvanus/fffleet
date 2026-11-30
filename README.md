@@ -113,6 +113,24 @@ The client logs in on its first request, reuses the token and logs in again befo
 - **Static token.** `FFFLEET_TOKEN` keeps working beside logins and is treated as admin; it suits one trusted app or scripts.
 - **Transport.** Tokens and secrets travel in headers: put the orchestrator behind TLS (a reverse proxy) when it is reachable from anywhere you do not trust.
 
+### External issuer (service tokens)
+
+Instead of (or beside) the orchestrator's own logins, apps, workers and the orchestrator itself can use short-lived tokens from an external OIDC issuer (OAuth2 client credentials, RS256 or EdDSA, public keys from a JWK Set URL). The issuer decides who may do what; fffleet only verifies. Everything is opt-in: with no `FFFLEET_OIDC_*` set nothing changes, and the static token, the clients file and `FFFLEET_WORKER_TOKEN` keep working.
+
+| Role | External scope (default names) | fffleet scope | Can |
+|---|---|---|---|
+| Submitter | `fleet:submit` | `jobs` | submit, read, follow, cancel **its own** jobs |
+| Worker | `fleet:work` | `worker` | register and send heartbeats, nothing else |
+| Dispatcher | `fleet:dispatch` | `dispatch` | call a worker's job API for every owner (the orchestrator only) |
+| Operator | `fleet:admin` | `admin` | everything; admin tokens never register workers |
+| Scraper | `fleet:metrics` | `metrics` | `/metrics` and service discovery |
+
+- **Verification.** Signature (keys cached; an unknown `kid` refetches at most every 30 s, a failed refetch keeps the cached keys), `iss`, `aud`, `exp` and `nbf` (30 s leeway). Only RS256 and EdDSA are accepted; `none` and HMAC are refused. `sub` is the principal and the job owner, so an app that moves from a local login to an issuer client with the same id keeps seeing its jobs (a warning is logged if the clients file and the issuer both know the id). There is no revocation list: the token lifetime and removing the client at the issuer are the revocation.
+- **Audiences.** The orchestrator checks its own (`FFFLEET_OIDC_AUDIENCE`), each worker checks another one, so a token for one surface is useless on the other.
+- **Workers** register with their own client (`FFFLEET_WORKER_CLIENT_ID`, `FFFLEET_WORKER_CLIENT_SECRET`, `FFFLEET_OIDC_TOKEN_URL`, `FFFLEET_OIDC_REGISTER_RESOURCE`). The orchestrator does not keep a worker's expiring token: it calls the worker with its own dispatch token (`FFFLEET_OIDC_DISPATCH_*`). One lost host is revoked by removing one client, not by rotating `FFFLEET_WORKER_TOKEN` everywhere.
+- **Autoscaled workers** keep their per-worker join secrets and need no issuer client. With an issuer configured, `autoscale.joinSecret` is required for non-`process` pools.
+- **Apps** use `createFleet({ url, tokenUrl, tokenResource, clientId, clientSecret })` (`tokenResource` is the RFC 8707 `resource` sent with the request).
+
 ## Metrics
 
 The orchestrator and every worker serve `GET /metrics` in the Prometheus text format, for tokens with the `metrics` scope (or the static token).
