@@ -106,7 +106,7 @@ const fleet = createFleet({ url: process.env.FFFLEET_URL, clientId: 'video-app',
 
 The client logs in on its first request, reuses the token and logs in again before it expires (and once more on a 401).
 
-- **Scopes.** `jobs` submits and manages jobs, `metrics` reads `/metrics` and service discovery, `admin` does everything and sees every app's jobs. An app can ask for fewer scopes than it has (`scope: 'jobs'`).
+- **Scopes.** `jobs` submits and manages jobs, `metrics` reads `/metrics` and service discovery, `tunnel` reads the sshd helpers' data (authorized keys, revoked ports), `admin` does everything and sees every app's jobs. An app can ask for fewer scopes than it has (`scope: 'jobs'`).
 - **Ownership.** A job's `owner` is the app that logged in, whatever the spec says. An app sees, cancels and follows only its own jobs; someone else's job answers 404 like a job that does not exist. `admin` and the static token see all.
 - **Tokens.** Ed25519-signed JWTs, one hour by default (`FFFLEET_TOKEN_TTL_SECONDS`). Keep the signing key in `FFFLEET_SIGNING_KEY_FILE` (created on first start) so tokens survive a restart; without it they are valid only until the orchestrator restarts. Secrets are stored only as scrypt hashes. The clients file is re-read when it changes, so removing a client takes effect within a second.
 - **Workers** fetch the public keys from `GET /v1/auth/keys` and accept the same tokens, so Prometheus can scrape a worker directly. The orchestrator itself reaches workers with `FFFLEET_WORKER_TOKEN`, which also grants admin on the worker: keep workers on a private network.
@@ -203,6 +203,10 @@ One resource, `/v1/jobs`, served the same way by a worker and by the orchestrato
 | `GET /v1/jobs/:id/stdout` | `stdout: true` jobs: ffmpeg's stdout as a binary stream. The orchestrator waits while the job is queued. 409 if taken. |
 | `POST /v1/workers/register` | Orchestrator only, worker token. Also the heartbeat. |
 | `GET /v1/workers`, `POST /v1/workers/:id/drain` | Orchestrator only, `admin` scope. |
+| `POST /v1/workers/enroll` | Enrol token (`FFFLEET_ENROLL_TOKEN`). Body `{ id, publicKey }` (one `ssh-ed25519` line). Returns the worker's secret once and its tunnel parameters. |
+| `POST /v1/workers/:id/rotate-key` | The worker's own secret. Body `{ publicKey }`. The old key keeps working for 5 minutes. |
+| `GET /v1/tunnels`, `POST /v1/tunnels/:id/revoke` | `admin` scope. List tunnel enrolments; revoking drops the worker and ends its key. |
+| `GET /v1/tunnel/authorized-keys?fp=`, `GET /v1/tunnel/revoked` | `tunnel` scope, for the sshd helpers. Plain text: authorized_keys lines, and revoked ports one per line. |
 
 Errors look like `{ "error": { "code": "QUEUE_FULL", "message": "..." } }`.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { SCOPES, generateSecret, hashSecret } from 'fffleet';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, parseDuration } from '../src/config.js';
 import { createOrchestrator } from '../src/orchestrator.js';
 
 const env = process.env;
@@ -56,9 +56,24 @@ if (oidc?.dispatch && !(oidc.dispatch.tokenUrl && oidc.dispatch.clientSecret)) {
   process.exit(1);
 }
 
+// Workers behind NAT enrol with FFFLEET_ENROLL_TOKEN and reach the orchestrator through an ssh -R tunnel to FFFLEET_TUNNEL_HOST.
+const tunnel = env.FFFLEET_ENROLL_TOKEN || env.FFFLEET_TUNNEL_HOST
+  ? {
+      enrollToken: env.FFFLEET_ENROLL_TOKEN || null,
+      host: env.FFFLEET_TUNNEL_HOST || null,
+      sshPort: Number(env.FFFLEET_TUNNEL_SSH_PORT ?? 22),
+      user: env.FFFLEET_TUNNEL_USER || 'fftunnel',
+      bind: env.FFFLEET_TUNNEL_BIND || '127.0.0.1',
+      ports: env.FFFLEET_TUNNEL_PORTS || undefined,
+      keyTtlMs: env.FFFLEET_TUNNEL_KEY_TTL ? parseDuration(env.FFFLEET_TUNNEL_KEY_TTL, 'FFFLEET_TUNNEL_KEY_TTL') : undefined,
+      hostKeys: env.FFFLEET_TUNNEL_HOST_KEYS_FILE ? readHostKeys(env.FFFLEET_TUNNEL_HOST_KEYS_FILE) : [],
+    }
+  : null;
+
 const orchestrator = createOrchestrator({
   oidc,
   scaling,
+  tunnel,
   placement,
   port: Number(env.PORT ?? 5000),
   host: env.HOST ?? '0.0.0.0',
@@ -86,6 +101,18 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     await orchestrator.stop();
     process.exit(0);
   });
+}
+
+/** The sshd host's public keys (one `ssh-…` line each), which workers pin for their tunnel. */
+function readHostKeys(file) {
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l && !l.startsWith('#'))
+    .map(l => {
+      if (!/^ssh-[a-z0-9@.-]+ [A-Za-z0-9+/=]+$/.test(l)) throw new Error(`${file}: not an ssh public key line: ${l.slice(0, 40)}`);
+      return l;
+    });
 }
 
 /**

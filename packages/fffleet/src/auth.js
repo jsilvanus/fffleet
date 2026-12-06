@@ -10,9 +10,9 @@ const scryptAsync = promisify(scrypt);
 /**
  * `jobs`: submit and see your own jobs. `metrics`: /metrics and service discovery. `admin`: everything, all owners.
  * `worker`: register a worker and send heartbeats, nothing else. `dispatch`: call a worker's job API for every
- * owner (held by the orchestrator only).
+ * owner (held by the orchestrator only). `tunnel`: the sshd helpers (authorized keys and revoked tunnels), nothing else.
  */
-export const SCOPES = ['jobs', 'metrics', 'admin', 'worker', 'dispatch'];
+export const SCOPES = ['jobs', 'metrics', 'admin', 'worker', 'dispatch', 'tunnel'];
 
 /** External (issuer) scope names mapped to the scopes above unless the operator maps them differently. */
 export const DEFAULT_EXTERNAL_SCOPES = Object.freeze({
