@@ -75,7 +75,18 @@ To rotate the **enrolment token** (new enrolments only; existing workers keep wo
 
 ### Revoking a worker
 
-`POST /v1/tunnels/<id>/revoke` with an `admin` token (the `fffleet-orchestrator tunnels revoke <id>` command lands in phase P5). The enrolment is revoked, its keys stop being issued, its worker is dropped (its jobs fail with `WORKER_LOST`), and the reaper ends the live forward within about 10 seconds. The worker gets 401 or 403 on registration and must be enrolled again with the enrolment token. Revocation does not touch other workers' keys or ports.
+`fffleet-orchestrator tunnels revoke <id>` (or `POST /v1/tunnels/<id>/revoke` with an `admin` token). The enrolment is revoked, its keys stop being issued, its worker is dropped (its jobs fail with `WORKER_REVOKED`), and the reaper ends the live forward within about 10 seconds. The worker gets 401 on registration. Revocation does not touch other workers' keys or ports.
+
+A revoked id stays blocked: the enrolment token refuses it with 409 `WORKER_ENROLLED`, even with the same key. The port is held for 10 minutes after the revocation, so the reaper can end the live session, and then it is released. The row stays as a tombstone until you forget it.
+
+To enrol a revoked worker again (for example one that lost its state directory), do these steps in order:
+
+1. `fffleet-orchestrator tunnels revoke <id>` (skip it if the worker is already revoked).
+2. Wait until the 10-minute hold is over. `tunnels forget` refuses before then (409 `REVOKE_HOLD`, with the seconds left).
+3. `fffleet-orchestrator tunnels forget <id>` (`POST /v1/tunnels/<id>/forget`, `admin` scope). It refuses an enrolment that is not revoked (409 `WORKER_NOT_REVOKED`).
+4. On the worker, remove `FFFLEET_STATE_DIR/tunnel.json` and start it with `FFFLEET_ENROLL_TOKEN` again.
+
+A key already enrolled for another worker is refused too (409 `KEY_IN_USE`), so one key never gets two ports. An enrol-token request also gets 409 `WORKER_ID_IN_USE` for an id that is a live non-tunnel worker or one the autoscaler runs.
 
 ### Recovery
 
@@ -111,7 +122,7 @@ A pool that cannot be reached over the Hetzner private network (or any pool whos
 
 - The instance receives its **join secret** (`FFFLEET_ENROLL_JOIN`), derived from the orchestrator's join key and the worker id, and `FFFLEET_TUNNEL=auto`. It enrols with that secret, so no enrol token and no private key enter cloud-init or the provider's user data. The worker keeps its key and secret in `FFFLEET_STATE_DIR` (default `/var/lib/fffleet` in the image).
 - The join secret enrols only while its instance is alive, and only for tunnel pools. After a restart the worker still has its saved secret, so it does not need the join secret again.
-- When the autoscaler removes the instance, its enrolment is **revoked** at once: its key stops working and the reaper ends any live session. The port stays reserved for 10 minutes and is then released, so autoscaled churn does not use up `FFFLEET_TUNNEL_PORTS`.
+- When the autoscaler removes the instance, its enrolment is **revoked** at once: its key stops working and the reaper ends any live session. The port stays reserved for 10 minutes and is then released, so autoscaled churn does not use up `FFFLEET_TUNNEL_PORTS`. The revoked row stays as a tombstone (autoscaled ids are never reused, so these rows are harmless); forget them with `tunnels forget` if the list gets long.
 - Workers need `ssh` and `ssh-keygen` (the worker image installs `openssh-client`).
 
 ```yaml
@@ -129,6 +140,7 @@ For workers behind NAT (see the tunnel settings in the orchestrator README). Run
 ```bash
 fffleet-orchestrator tunnels list --url https://fleet.example.org   # id, port, connected, key expiry, revoked
 fffleet-orchestrator tunnels revoke pi-1 --url https://fleet.example.org   # drops the worker; its jobs fail with WORKER_REVOKED
+fffleet-orchestrator tunnels forget pi-1 --url https://fleet.example.org   # after the 10-minute hold: frees the id so it can enrol again
 fffleet-orchestrator tunnels enroll-token   # a new FFFLEET_ENROLL_TOKEN value; set it and restart
 ```
 

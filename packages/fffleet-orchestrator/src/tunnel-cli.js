@@ -6,6 +6,7 @@ import { generateSecret } from 'fffleet';
 const USAGE = `usage:
   fffleet-orchestrator tunnels list [--url <url>]
   fffleet-orchestrator tunnels revoke <worker-id> [--url <url>]
+  fffleet-orchestrator tunnels forget <worker-id> [--url <url>]   (revoked enrolments only, after the port hold)
   fffleet-orchestrator tunnels enroll-token
 
 Connection (env, or --url for the address):
@@ -73,7 +74,7 @@ export async function runTunnelsCommand(args, { env = process.env, fetch: f = gl
     err('Set FFFLEET_ENROLL_TOKEN to this value and restart the orchestrator. Workers already enrolled are not affected; new ones need the new token.');
     return 0;
   }
-  if (!['list', 'revoke'].includes(sub) || (sub === 'revoke' && !positional[0])) {
+  if (!['list', 'revoke', 'forget'].includes(sub) || (['revoke', 'forget'].includes(sub) && !positional[0])) {
     err(USAGE);
     return 2;
   }
@@ -95,6 +96,11 @@ export async function runTunnelsCommand(args, { env = process.env, fetch: f = gl
       return 0;
     }
     const id = positional[0];
+    if (sub === 'forget') {
+      const r = await api(base, `/v1/tunnels/${encodeURIComponent(id)}/forget`, { method: 'POST', env, f });
+      out(`tunnel enrolment of ${r.id} forgotten (port ${r.port} released); the worker can enrol again`);
+      return 0;
+    }
     const r = await api(base, `/v1/tunnels/${encodeURIComponent(id)}/revoke`, { method: 'POST', env, f });
     out(`tunnel of ${r.id} revoked (port ${r.port}); its worker is dropped and its jobs fail with WORKER_REVOKED`);
     return 0;

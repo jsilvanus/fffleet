@@ -28,7 +28,7 @@ docker run -p 5000:5000 -e FFFLEET_TOKEN=... -e FFFLEET_WORKER_TOKEN=... ghcr.io
 | `FFFLEET_TUNNEL_HOST` | | The sshd host tunnel workers connect to. Required with `FFFLEET_ENROLL_TOKEN`. |
 | `FFFLEET_TUNNEL_SSH_PORT`, `FFFLEET_TUNNEL_USER` | `22`, `fftunnel` | Where and as whom workers connect. |
 | `FFFLEET_TUNNEL_BIND` | `127.0.0.1` | Address on the sshd host where each tunnel listens (`permitlisten`). Use the docker bridge address when the orchestrator runs in a container. |
-| `FFFLEET_TUNNEL_PORTS` | `7100-7199` | Ports tunnels may use. Each worker id keeps one port, also after revocation. |
+| `FFFLEET_TUNNEL_PORTS` | `7100-7199` | Ports tunnels may use. Each worker id keeps one port. A revoked port is held 10 minutes, then released; the id stays blocked until `tunnels forget`. |
 | `FFFLEET_TUNNEL_KEY_TTL` | `7d` | How long a worker's key stays valid without rotation. |
 | `FFFLEET_TUNNEL_HOST_KEYS_FILE` | | The sshd host's public keys, one `ssh-…` line each. Workers pin them. Without it workers cannot open a tunnel. |
 | `FFFLEET_MAX_QUEUED` | `1000` | Above this, submissions get 503. |

@@ -295,6 +295,9 @@ export function createAutoscaler({ config, providers, view, joinKey = randomByte
       return instances.get(workerId)?.tunnel === true && acceptsJoin(workerId, secret);
     },
 
+    /** Whether this orchestrator started (and still tracks) an instance with this worker id. */
+    owns: workerId => typeof workerId === 'string' && instances.has(workerId),
+
     /** Whether any pool starts workers that hold a tunnel. */
     hasTunnelPools() {
       return [...pools.values()].some(p => p.tunnel);

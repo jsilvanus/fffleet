@@ -685,6 +685,11 @@ export function createOrchestrator({
           send(res, 401, { error: { code: 'UNAUTHORIZED', message: 'missing or wrong enrol token' } }, { 'www-authenticate': 'Bearer realm="fffleet"' });
           return true;
         }
+        // The shared enrol token never takes over an id that is a live non-tunnel worker or an instance the autoscaler
+        // runs; the join secret of such an instance is the only way to enrol it (and it is only for tunnel pools).
+        if (viaEnrol && typeof body?.id === 'string' && (workers.has(body.id) || autoscaler?.owns(body.id))) {
+          throw new FleetError('WORKER_ID_IN_USE', `worker ${body.id} is registered or run by the autoscaler; it cannot enrol for a tunnel`, { status: 409 });
+        }
         const e = tunnels.enroll({ id: body?.id, publicKey: body?.publicKey });
         log(`worker ${body.id} enrolled for tunnel port ${e.port}${viaJoin ? ' (autoscaled, join secret)' : ''}`);
         send(res, 200, { id: body.id, workerSecret: e.workerSecret, advertiseUrl: advertiseUrl(e.port), tunnel: tunnelParams(e) });
@@ -731,6 +736,20 @@ export function createOrchestrator({
     }
     if (path === '/v1/tunnels' && req.method === 'GET') {
       if (allowed(res, who, 'admin')) send(res, 200, { tunnels: tunnels.list().map(t => ({ ...t, connected: workers.has(t.id) })) });
+      return true;
+    }
+    const forgetTunnel = path.match(/^\/v1\/tunnels\/([^/]+)\/forget$/);
+    if (forgetTunnel && req.method === 'POST') {
+      if (allowed(res, who, 'admin')) {
+        const id = decodeURIComponent(forgetTunnel[1]);
+        const r = tunnels.forget(id);
+        if (!r) {
+          send(res, 404, { error: { code: 'NOT_FOUND', message: 'no tunnel enrolment with that id' } });
+        } else {
+          log(`tunnel enrolment of worker ${id} forgotten (port ${r.port} released)`);
+          send(res, 200, { id, port: r.port, forgotten: true });
+        }
+      }
       return true;
     }
     const revokeTunnel = path.match(/^\/v1\/tunnels\/([^/]+)\/revoke$/);

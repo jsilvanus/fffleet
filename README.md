@@ -206,7 +206,7 @@ One resource, `/v1/jobs`, served the same way by a worker and by the orchestrato
 | `GET /v1/workers`, `POST /v1/workers/:id/drain` | Orchestrator only, `admin` scope. |
 | `POST /v1/workers/enroll` | Enrol token (`FFFLEET_ENROLL_TOKEN`). Body `{ id, publicKey }` (one `ssh-ed25519` line). Returns the worker's secret once and its tunnel parameters. |
 | `POST /v1/workers/:id/rotate-key` | The worker's own secret. Body `{ publicKey }`. The old key keeps working for 5 minutes. |
-| `GET /v1/tunnels`, `POST /v1/tunnels/:id/revoke` | `admin` scope. List tunnel enrolments; revoking drops the worker and ends its key. |
+| `GET /v1/tunnels`, `POST /v1/tunnels/:id/revoke`, `POST /v1/tunnels/:id/forget` | `admin` scope. List tunnel enrolments; revoking drops the worker and ends its key (the id stays blocked); forgetting a revoked enrolment, after the port hold, lets the id enrol again. |
 | `GET /v1/tunnel/authorized-keys?fp=`, `GET /v1/tunnel/revoked` | `tunnel` scope, for the sshd helpers. Plain text: authorized_keys lines, and revoked ports one per line. |
 
 Errors look like `{ "error": { "code": "QUEUE_FULL", "message": "..." } }`.
