@@ -62,9 +62,11 @@ if (oidc?.dispatch && !(oidc.dispatch.tokenUrl && oidc.dispatch.clientSecret)) {
 }
 
 // Workers behind NAT enrol with FFFLEET_ENROLL_TOKEN and reach the orchestrator through an ssh -R tunnel to FFFLEET_TUNNEL_HOST.
-const tunnel = env.FFFLEET_ENROLL_TOKEN || env.FFFLEET_TUNNEL_HOST
+const tunnel = env.FFFLEET_ENROLL_TOKEN || env.FFFLEET_TUNNEL_HOST || env.FFFLEET_TUNNEL_TOKEN
   ? {
       enrollToken: env.FFFLEET_ENROLL_TOKEN || null,
+      // The sshd host's helpers (deploy/tunnel) read authorized keys and revoked ports with this, and nothing else.
+      sshdToken: env.FFFLEET_TUNNEL_TOKEN || null,
       host: env.FFFLEET_TUNNEL_HOST || null,
       sshPort: Number(env.FFFLEET_TUNNEL_SSH_PORT ?? 22),
       user: env.FFFLEET_TUNNEL_USER || 'fftunnel',

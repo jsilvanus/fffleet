@@ -91,6 +91,7 @@ export function createWorker({
   let misses = 0;
   let primaryHealthySince = null;
   let lastRegisteredWith = null;
+  let unauthorizedHinted = false;
 
   // The orchestrators in order of preference. The worker registers with one at a time: the active one.
   const urls = (Array.isArray(orchestratorUrl) ? orchestratorUrl : orchestratorUrl ? [orchestratorUrl] : []).map(u => String(u).replace(/\/+$/, ''));
@@ -168,7 +169,15 @@ export function createWorker({
       body: JSON.stringify({ id, url: advertiseUrl ?? url, slots: manager.slots, kinds: manager.kinds, capabilities, version: VERSION, active: manager.activeIds() }),
       signal: AbortSignal.timeout(5000),
     });
-    if (!res.ok) throw new Error(`register returned HTTP ${res.status}`);
+    if (!res.ok) {
+      // The enrolment is gone (revoked, forgotten, or never there): only the operator can fix that, so say how.
+      if (res.status === 401 && tunnelClient && !unauthorizedHinted) {
+        unauthorizedHinted = true;
+        log(`register got 401: the tunnel enrolment of ${id} is revoked or unknown on the orchestrator. Ask the operator to revoke and forget it there, then remove FFFLEET_STATE_DIR/tunnel.json and start this worker again to enrol.`);
+      }
+      throw new Error(`register returned HTTP ${res.status}`);
+    }
+    unauthorizedHinted = false;
     if (base !== lastRegisteredWith) log(`registered with ${base} as ${id}`);
     registered = true;
     lastRegisteredWith = base;

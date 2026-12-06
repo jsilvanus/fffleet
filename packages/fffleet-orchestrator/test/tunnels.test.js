@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ROTATION_GRACE_MS, authorizedKeysText, fingerprintOf, openTunnelRegistry, parsePortRange, validatePublicKey,
+  REVOKED_PORT_HOLD_MS, ROTATION_GRACE_MS, authorizedKeysText, fingerprintOf, openTunnelRegistry, parsePortRange, validatePublicKey,
 } from '../src/tunnels.js';
 
 const hasSqlite = await import('node:sqlite').then(() => true, () => false);
@@ -83,14 +83,29 @@ describe('tunnel registry (memory)', () => {
     assert.equal(reg.authenticate('pi-3', a.workerSecret), false);
   });
 
-  test('re-enrolling keeps the port and invalidates the old secret', async () => {
+  test('an id that already has a row cannot be enrolled again, and the secret stays intact', async () => {
     const reg = await openTunnelRegistry({ ports: '7100-7102' });
     const first = reg.enroll({ id: 'pi-1', publicKey: sshKey() });
-    reg.enroll({ id: 'pi-2', publicKey: sshKey() });
-    const again = reg.enroll({ id: 'pi-1', publicKey: sshKey() });
-    assert.equal(again.port, first.port);
-    assert.equal(reg.authenticate('pi-1', first.workerSecret), false);
-    assert.equal(reg.authenticate('pi-1', again.workerSecret), true);
+    assert.throws(() => reg.enroll({ id: 'pi-1', publicKey: sshKey() }), { code: 'WORKER_ENROLLED', status: 409 });
+    assert.equal(reg.authenticate('pi-1', first.workerSecret), true);
+    assert.equal(reg.list().length, 1);
+  });
+
+  test('a public key already used by another enrolment is refused, so one key never gets two ports', async () => {
+    const reg = await openTunnelRegistry({ ports: '7100-7102' });
+    const line = sshKey();
+    reg.enroll({ id: 'pi-1', publicKey: line });
+    assert.throws(() => reg.enroll({ id: 'pi-2', publicKey: line }), { code: 'KEY_IN_USE', status: 409 });
+    assert.equal(reg.get('pi-2'), null);
+  });
+
+  test('rotation to a key another enrolment uses is refused, and rotating to its own key is fine', async () => {
+    const reg = await openTunnelRegistry({ ports: '7100-7102' });
+    const other = sshKey();
+    reg.enroll({ id: 'pi-2', publicKey: other });
+    const { workerSecret } = reg.enroll({ id: 'pi-1', publicKey: sshKey() });
+    assert.throws(() => reg.rotate('pi-1', workerSecret, other), { code: 'KEY_IN_USE' });
+    assert.ok(reg.rotate('pi-1', workerSecret, sshKey()).keyExpiresAt > 0);
   });
 
   test('exhausting the range is an error, not a reused port', async () => {
@@ -143,8 +158,9 @@ describe('tunnel registry (memory)', () => {
     assert.ok(reg.rotate('pi', workerSecret, sshKey()).keyExpiresAt > c.now());
   });
 
-  test('revoke: no keys, no authentication, listed as revoked, port kept reserved', async () => {
-    const reg = await openTunnelRegistry({ ports: '7100-7101' });
+  test('revoke: no keys, no authentication, listed as revoked, port kept reserved during the hold', async () => {
+    let t = 1_000_000;
+    const reg = await openTunnelRegistry({ ports: '7100-7101', now: () => t });
     const line = sshKey();
     const fp = validatePublicKey(line).fingerprint;
     const a = reg.enroll({ id: 'a', publicKey: line });
@@ -156,10 +172,54 @@ describe('tunnel registry (memory)', () => {
     assert.deepEqual(reg.revoked().map(r => r.id), ['a']);
     // The revoked port is still reserved: a new worker cannot take it, the range is full.
     assert.throws(() => reg.enroll({ id: 'c', publicKey: sshKey() }), { code: 'TUNNEL_PORTS_EXHAUSTED' });
-    // Enrolling the same id again clears the revocation and keeps the port.
-    const again = reg.enroll({ id: 'a', publicKey: sshKey() });
-    assert.equal(again.port, a.port);
+  });
+
+  test('revocation is permanent: a revoked id cannot enrol again, not even with its own key', async () => {
+    const reg = await openTunnelRegistry({ ports: '7100-7102' });
+    const line = sshKey();
+    const { workerSecret } = reg.enroll({ id: 'a', publicKey: line });
+    reg.revoke('a');
+    assert.throws(() => reg.enroll({ id: 'a', publicKey: line }), { code: 'WORKER_ENROLLED', status: 409 });
+    assert.throws(() => reg.enroll({ id: 'a', publicKey: sshKey() }), { code: 'WORKER_ENROLLED', status: 409 });
+    assert.equal(reg.authenticate('a', workerSecret), false);
+    assert.equal(reg.get('a').revokedAt !== null, true);
+  });
+
+  test('revoked() drops a port once the hold is over, and the tombstone still blocks the id', async () => {
+    let t = 1_000_000;
+    const reg = await openTunnelRegistry({ ports: '7100-7101', now: () => t });
+    reg.enroll({ id: 'a', publicKey: sshKey() });
+    reg.revoke('a');
+    t += REVOKED_PORT_HOLD_MS - 1;
+    assert.deepEqual(reg.revoked().map(r => r.id), ['a']);
+    t += 1;
     assert.deepEqual(reg.revoked(), []);
+    assert.throws(() => reg.enroll({ id: 'a', publicKey: sshKey() }), { code: 'WORKER_ENROLLED' });
+  });
+
+  test('forget: refused for a worker that is not revoked, and inside the hold', async () => {
+    let t = 1_000_000;
+    const reg = await openTunnelRegistry({ ports: '7100-7101', now: () => t });
+    reg.enroll({ id: 'a', publicKey: sshKey() });
+    assert.throws(() => reg.forget('a'), { code: 'WORKER_NOT_REVOKED', status: 409 });
+    reg.revoke('a');
+    assert.throws(() => reg.forget('a'), { code: 'REVOKE_HOLD', status: 409 });
+    assert.equal(reg.forget('missing'), null);
+    t += REVOKED_PORT_HOLD_MS;
+    assert.equal(reg.forget('a').id, 'a');
+    assert.equal(reg.get('a'), null);
+  });
+
+  test('forget frees the id and the port for a fresh enrolment (revoke, forget, enrol)', async () => {
+    let t = 1_000_000;
+    const reg = await openTunnelRegistry({ ports: '7100-7100', now: () => t });
+    reg.enroll({ id: 'a', publicKey: sshKey() });
+    reg.revoke('a');
+    t += REVOKED_PORT_HOLD_MS;
+    reg.forget('a');
+    const again = reg.enroll({ id: 'a', publicKey: sshKey() });
+    assert.equal(again.port, 7100);
+    assert.equal(reg.authenticate('a', again.workerSecret), true);
   });
 
   test('list shows no secrets or keys', async () => {
@@ -194,7 +254,8 @@ describe('tunnel registry (sqlite state file)', { skip: !hasSqlite && 'node:sqli
 
     const second = await openTunnelRegistry({ stateFile: file, ports: '7100-7199', now: c.now });
     assert.equal(second.authenticate('pi', workerSecret), true);
-    assert.equal(second.enroll({ id: 'pi', publicKey: sshKey() }).port, port);
+    assert.throws(() => second.enroll({ id: 'pi', publicKey: sshKey() }), { code: 'WORKER_ENROLLED' });
+    assert.equal(second.get('pi').port, port);
     assert.deepEqual(second.revoked().map(r => r.id), ['other']);
     second.close();
   });

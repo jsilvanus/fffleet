@@ -30,7 +30,7 @@ describe('config: the tunnel pool option', () => {
 });
 
 describe('tunnel registry: revoked ports are released after a hold', () => {
-  test('a port of a long-revoked enrolment can be given to a new worker', async () => {
+  test('a port of a long-revoked enrolment can be given to a new worker; its id stays a tombstone', async () => {
     let t = 0;
     const reg = await openTunnelRegistry({ ports: '7100-7100', now: () => t });
     reg.enroll({ id: 'a', publicKey: sshKey() });
@@ -39,8 +39,9 @@ describe('tunnel registry: revoked ports are released after a hold', () => {
     assert.throws(() => reg.enroll({ id: 'b', publicKey: sshKey() }), { code: 'TUNNEL_PORTS_EXHAUSTED' });
     t += REVOKED_PORT_HOLD_MS;
     assert.equal(reg.enroll({ id: 'b', publicKey: sshKey() }).port, 7100);
-    assert.equal(reg.get('a'), null);
-    assert.deepEqual(reg.revoked(), []);
+    assert.ok(reg.get('a').revokedAt !== null);
+    assert.throws(() => reg.enroll({ id: 'a', publicKey: sshKey() }), { code: 'WORKER_ENROLLED' });
+    assert.deepEqual(reg.revoked().map(r => r.id), []);
   });
 });
 

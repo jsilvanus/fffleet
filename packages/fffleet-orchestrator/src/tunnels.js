@@ -15,8 +15,9 @@ export const DEFAULT_KEY_TTL_MS = 7 * 24 * 3600 * 1000;
 export const ROTATION_GRACE_MS = 5 * 60 * 1000;
 /**
  * A revoked enrolment keeps its port this long, so the reaper (which polls /v1/tunnel/revoked) has ended any live
- * session before the port can be handed to another worker. Autoscaled workers get a new id each time, so without
- * this they would use up the range one instance at a time.
+ * session before the port can be handed to another worker. After that the row stays as a tombstone (its id stays
+ * blocked until `forget`), but the port is free for a new worker. Autoscaled workers get a new id each time, so
+ * without the release they would use up the range one instance at a time.
  */
 export const REVOKED_PORT_HOLD_MS = 10 * 60 * 1000;
 
@@ -125,14 +126,18 @@ export async function openTunnelRegistry({ stateFile = null, ports = DEFAULT_POR
     );
   };
 
-  /** Lowest port in the range that no enrolment holds. Revoked enrolments keep theirs (see docs/operations.md). */
-  function allocatePort(id) {
-    const existing = rows.get(id);
-    const held = new Set([...rows.values()].filter(r => r.id !== id).map(r => r.port));
-    if (existing && !held.has(existing.port)) return existing.port;
+  /** Whether a revoked row still holds its port: the reaper has had REVOKED_PORT_HOLD_MS to end its session. */
+  const inHold = (r, t = now()) => r.revokedAt !== null && r.revokedAt > t - REVOKED_PORT_HOLD_MS;
+
+  /** Lowest port in the range that no enrolment holds. Revoked enrolments keep theirs for the hold only. */
+  function allocatePort() {
+    const held = new Set([...rows.values()].filter(r => r.revokedAt === null || inHold(r)).map(r => r.port));
     for (let p = range.low; p <= range.high; p++) if (!held.has(p)) return p;
     throw new FleetError('TUNNEL_PORTS_EXHAUSTED', `no free tunnel port in ${range.low}-${range.high}`, { status: 507 });
   }
+
+  /** The enrolment (any state) that already uses this public key fingerprint, if any. */
+  const rowWithFingerprint = fp => [...rows.values()].find(r => r.fingerprint === fp || r.graceFingerprint === fp) ?? null;
 
   /** The row for id, if its secret matches and it is not revoked. */
   function authenticated(id, secret) {
@@ -148,14 +153,17 @@ export async function openTunnelRegistry({ stateFile = null, ports = DEFAULT_POR
     },
 
     /**
-     * Enrols a worker id (new, or again after losing its state: the old secret and key stop working).
-     * Returns the worker secret, shown to the worker once; only its hash is kept.
+     * Enrols a new worker id. An id that already has a row, revoked or not, is refused: a revocation is permanent
+     * until the row is forgotten (`forget`). Returns the worker secret, shown to the worker once; only its hash is kept.
      */
     enroll({ id, publicKey }) {
       if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new FleetError('INVALID_WORKER', 'worker id may use letters, digits, ".", "_" and "-" (64 characters at most)', { status: 400 });
       const key = validatePublicKey(publicKey);
-      registry.purgeRevoked();
-      const existing = rows.get(id);
+      if (rows.has(id)) {
+        throw new FleetError('WORKER_ENROLLED', `worker ${id} is already enrolled or was revoked; to enrol it again, revoke it and run "fffleet-orchestrator tunnels forget ${id}"`, { status: 409 });
+      }
+      const other = rowWithFingerprint(key.fingerprint);
+      if (other) throw new FleetError('KEY_IN_USE', `that public key is already enrolled for worker ${other.id}; one key cannot serve two workers`, { status: 409 });
       const workerSecret = generateWorkerSecret();
       const t = now();
       const row = {
@@ -163,13 +171,13 @@ export async function openTunnelRegistry({ stateFile = null, ports = DEFAULT_POR
         secretHash: hashSecret(workerSecret),
         publicKey: key.line,
         fingerprint: key.fingerprint,
-        port: allocatePort(id),
+        port: allocatePort(),
         keyExpiresAt: t + keyTtlMs,
         graceKey: null,
         graceFingerprint: null,
         graceUntil: 0,
         revokedAt: null,
-        createdAt: existing?.createdAt ?? t,
+        createdAt: t,
       };
       save(row);
       return { workerSecret, port: row.port, keyExpiresAt: row.keyExpiresAt };
@@ -177,12 +185,14 @@ export async function openTunnelRegistry({ stateFile = null, ports = DEFAULT_POR
 
     /**
      * Replaces the worker's key. Authenticated by the worker secret, so it works after the key has expired.
-     * The old key stays valid for ROTATION_GRACE_MS.
+     * The old key stays valid for ROTATION_GRACE_MS. A key another enrolment already uses is refused.
      */
     rotate(id, secret, publicKey) {
       const row = authenticated(id, secret);
       if (!row) throw new FleetError('UNAUTHORIZED', 'unknown worker, wrong secret, or revoked', { status: 401 });
       const key = validatePublicKey(publicKey);
+      const other = rowWithFingerprint(key.fingerprint);
+      if (other && other.id !== id) throw new FleetError('KEY_IN_USE', `that public key is already enrolled for worker ${other.id}; one key cannot serve two workers`, { status: 409 });
       const t = now();
       if (key.fingerprint !== row.fingerprint) {
         row.graceKey = row.publicKey;
@@ -196,7 +206,10 @@ export async function openTunnelRegistry({ stateFile = null, ports = DEFAULT_POR
       return { port: row.port, keyExpiresAt: row.keyExpiresAt, graceUntil: row.graceUntil };
     },
 
-    /** Revokes an enrolment: no key, no registration. Its port stays reserved for that id. Null for an unknown id. */
+    /**
+     * Revokes an enrolment: no key, no registration, and the id stays blocked (a tombstone) until it is forgotten.
+     * Its port is held for REVOKED_PORT_HOLD_MS, then released. Null for an unknown id.
+     */
     revoke(id) {
       const row = rows.get(id);
       if (!row) return null;
@@ -227,23 +240,31 @@ export async function openTunnelRegistry({ stateFile = null, ports = DEFAULT_POR
     },
 
     /**
-     * Deletes revoked enrolments revoked at least `holdMs` ago, which frees their ports. Their ids stop being
-     * known, so a late registration with their old secret fails like any unknown worker.
-     * @returns {number} how many were removed
+     * Deletes a revoked enrolment, so its id may enrol again. Refused (409) for an enrolment that is not revoked, and
+     * for one revoked less than REVOKED_PORT_HOLD_MS ago: until the hold ends the reaper still has to end its live
+     * session, and only the row lets the reaper see that port. Null for an unknown id.
      */
-    purgeRevoked(holdMs = REVOKED_PORT_HOLD_MS) {
-      const cutoff = now() - holdMs;
-      const gone = [...rows.values()].filter(r => r.revokedAt !== null && r.revokedAt <= cutoff);
-      for (const r of gone) {
-        rows.delete(r.id);
-        db?.prepare('DELETE FROM tunnel_enrolments WHERE id = ?').run(r.id);
+    forget(id) {
+      const row = rows.get(id);
+      if (!row) return null;
+      if (row.revokedAt === null) throw new FleetError('WORKER_NOT_REVOKED', `worker ${id} is not revoked; revoke it before forgetting it`, { status: 409 });
+      const t = now();
+      if (inHold(row, t)) {
+        const wait = Math.ceil((row.revokedAt + REVOKED_PORT_HOLD_MS - t) / 1000);
+        throw new FleetError('REVOKE_HOLD', `worker ${id} was revoked too recently; its port is released in ${wait} s, forget it after that`, { status: 409 });
       }
-      return gone.length;
+      rows.delete(id);
+      db?.prepare('DELETE FROM tunnel_enrolments WHERE id = ?').run(id);
+      return { id, port: row.port };
     },
 
-    /** Ports of revoked enrolments: the reaper ends any live tunnel session on them. */
+    /**
+     * Revoked enrolments whose port is still held (revoked less than REVOKED_PORT_HOLD_MS ago): the reaper ends any
+     * live tunnel session on them. After the hold the port may belong to another worker, so it is not listed.
+     */
     revoked() {
-      return [...rows.values()].filter(r => r.revokedAt !== null).map(r => ({ id: r.id, port: r.port, revokedAt: r.revokedAt }));
+      const t = now();
+      return [...rows.values()].filter(r => inHold(r, t)).map(r => ({ id: r.id, port: r.port, revokedAt: r.revokedAt }));
     },
 
     /** Enrolments without secrets or key material. */
