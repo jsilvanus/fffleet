@@ -1,0 +1,48 @@
+{
+  "name": "fffleet-executors",
+  "version": "2.10.0",
+  "description": "Image and PDF executors for fffleet workers: sharp (WebP, PNG, JPEG, AVIF) and poppler (page count, page render). Run isolated, one child process per job.",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./image": "./src/image.js",
+    "./pdf": "./src/pdf.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "sharp": "^0.35.6"
+  },
+  "keywords": [
+    "fffleet",
+    "image",
+    "pdf",
+    "sharp",
+    "poppler"
+  ],
+  "author": "Juha Itäleino <jsilvanus@gmail.com>",
+  "license": "EUPL-1.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jsilvanus/fffleet.git",
+    "directory": "packages/fffleet-executors"
+  },
+  "bugs": {
+    "url": "https://github.com/jsilvanus/fffleet/issues"
+  },
+  "homepage": "https://github.com/jsilvanus/fffleet#readme",
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

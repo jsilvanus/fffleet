@@ -6,7 +6,8 @@
   "workspaces": [
     "packages/fffleet",
     "packages/fffleet-worker",
-    "packages/fffleet-orchestrator"
+    "packages/fffleet-orchestrator",
+    "packages/fffleet-executors"
   ],
   "scripts": {
     "test": "npm run test:unit && npm run test:e2e",

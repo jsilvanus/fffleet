@@ -28,7 +28,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg poppler-utils
       - name: Start an S3 server (versitygw)
         run: |
           docker run -d --name s3 -p 7070:7070 versity/versitygw:latest --access fffleetkey --secret fffleetsecret posix /tmp

@@ -6,7 +6,8 @@
     [
       "fffleet",
       "fffleet-worker",
-      "fffleet-orchestrator"
+      "fffleet-orchestrator",
+      "fffleet-executors"
     ]
   ],
   "linked": [],
