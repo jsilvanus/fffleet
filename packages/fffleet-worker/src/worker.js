@@ -27,7 +27,9 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
  * @param {string[]} [opts.extraCapabilities]       Added to the detected ones, e.g. 'mount:/data/media'.
  * @param {string | string[]} [opts.probe]           Hosts to test with a TCP connect, `[alias=]host:port`. While one connects the worker advertises net:<host>:<port> (and net:<alias>).
  * @param {number} [opts.probeIntervalMs]
- * @param {string | null} [opts.orchestratorUrl]
+ * @param {string | string[] | null} [opts.orchestratorUrl]  One orchestrator, or an ordered list (primary first). See failoverAfterBeats.
+ * @param {number} [opts.failoverAfterBeats]        Consecutive failed heartbeats to the active orchestrator before the next one in the list is used.
+ * @param {number} [opts.returnAfterMs]             While on a fallback, how long the primary must answer before the worker switches back to it (hysteresis).
  * @param {string | null} [opts.orchestratorToken]  Worker token the orchestrator expects.
  * @param {string | null} [opts.advertiseUrl]       URL the orchestrator should call; defaults to the listen URL.
  * @param {number} [opts.heartbeatMs]
@@ -57,6 +59,8 @@ export function createWorker({
   orchestratorUrl = null,
   orchestratorToken = null,
   advertiseUrl = null,
+  failoverAfterBeats = 3,
+  returnAfterMs = 60000,
   heartbeatMs = 5000,
   progressIntervalMs = 1000,
   executors = {},
@@ -83,11 +87,20 @@ export function createWorker({
   let url = null;
   let heartbeat = null;
   let registered = false;
+  let active = 0;
+  let misses = 0;
+  let primaryHealthySince = null;
+  let lastRegisteredWith = null;
   let unauthorizedHinted = false;
 
-  if (tunnel && !orchestratorUrl) throw new Error('a worker tunnel needs orchestratorUrl');
+  // The orchestrators in order of preference. The worker registers with one at a time: the active one.
+  const urls = (Array.isArray(orchestratorUrl) ? orchestratorUrl : orchestratorUrl ? [orchestratorUrl] : []).map(u => String(u).replace(/\/+$/, ''));
+  if (!(failoverAfterBeats >= 1)) throw new Error('failoverAfterBeats must be 1 or more');
+  if (!(returnAfterMs >= 0)) throw new Error('returnAfterMs must be 0 or more');
+  if (tunnel && !urls.length) throw new Error('a worker tunnel needs orchestratorUrl');
+  // A tunnel enrols with the first orchestrator only; see the README on failover and tunnels.
   const tunnelClient = tunnel
-    ? createTunnelClient({ id, orchestratorUrl, ...tunnel, localPort: () => Number(new URL(url).port), log })
+    ? createTunnelClient({ id, orchestratorUrl: urls[0], ...tunnel, localPort: () => Number(new URL(url).port), log })
     : null;
   // The static token is the worker's own tunnel secret once enrolled (see start).
   let staticToken = token;
@@ -146,11 +159,11 @@ export function createWorker({
     capabilities: () => ({ id, version: VERSION, kinds: manager.kinds, slots: manager.stats().pools, queued: manager.stats().queued, capabilities }),
   };
 
-  async function register() {
+  async function register(base = urls[active]) {
     const bearer = tunnelClient
       ? tunnelClient.secret
       : typeof orchestratorToken === 'object' && orchestratorToken ? await orchestratorToken.get() : orchestratorToken;
-    const res = await fetch(`${orchestratorUrl.replace(/\/+$/, '')}/v1/workers/register`, {
+    const res = await fetch(`${base}/v1/workers/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
       body: JSON.stringify({ id, url: advertiseUrl ?? url, slots: manager.slots, kinds: manager.kinds, capabilities, version: VERSION, active: manager.activeIds() }),
@@ -165,15 +178,55 @@ export function createWorker({
       throw new Error(`register returned HTTP ${res.status}`);
     }
     unauthorizedHinted = false;
-    if (!registered) log(`registered with ${orchestratorUrl} as ${id}`);
+    if (base !== lastRegisteredWith) log(`registered with ${base} as ${id}`);
     registered = true;
+    lastRegisteredWith = base;
   }
 
-  function beat() {
-    register().catch(err => {
-      if (registered) log(`heartbeat to ${orchestratorUrl} failed: ${err.message}`);
+  /** Does the orchestrator answer at all? Its public keys endpoint needs no token and has no side effect. */
+  async function reachable(base) {
+    try {
+      const res = await fetch(`${base}/v1/auth/keys`, { signal: AbortSignal.timeout(3000) });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /** One heartbeat to the active orchestrator, then the failover and return-to-primary rules. */
+  async function beat() {
+    try {
+      await register();
+      misses = 0;
+    } catch (err) {
+      if (registered) log(`heartbeat to ${urls[active]} failed: ${err.message}`);
       registered = false;
-    });
+      misses++;
+      if (urls.length > 1 && misses >= failoverAfterBeats) {
+        const from = urls[active];
+        active = (active + 1) % urls.length;
+        misses = 0;
+        primaryHealthySince = null;
+        log(`no answer from ${from} for ${failoverAfterBeats} heartbeats: failing over to ${urls[active]}`);
+        await register().catch(e => log(`registration with ${urls[active]} failed: ${e.message}`));
+        return;
+      }
+    }
+    // On a fallback: watch the primary, and go back to it once it has answered for returnAfterMs.
+    if (urls.length > 1 && active !== 0) {
+      if (await reachable(urls[0])) {
+        primaryHealthySince ??= Date.now();
+        if (Date.now() - primaryHealthySince >= returnAfterMs) {
+          log(`${urls[0]} has answered for ${returnAfterMs} ms: returning to it from ${urls[active]}`);
+          active = 0;
+          misses = 0;
+          primaryHealthySince = null;
+          await register().catch(e => log(`registration with ${urls[0]} failed: ${e.message}`));
+        }
+      } else {
+        primaryHealthySince = null;
+      }
+    }
   }
 
   return {
@@ -210,9 +263,20 @@ export function createWorker({
         log('no FFFLEET_TOKEN or FFFLEET_WORKER_TOKEN: anyone who can reach this port can run ffmpeg as this user (docs/security.md)');
       }
       log(`fffleet-worker ${id} listening on ${url} with slots ${JSON.stringify(manager.slots)} for ${manager.kinds.join(' and ')} jobs`);
-      if (orchestratorUrl) {
-        await register().catch(err => log(`first registration failed, retrying: ${err.message}`));
-        heartbeat = setInterval(beat, heartbeatMs);
+      if (urls.length) {
+        // The first orchestrator in the list that answers takes this worker; the rest are fallbacks.
+        let first = false;
+        for (let i = 0; i < urls.length && !first; i++) {
+          active = i;
+          try {
+            await register(urls[i]);
+            first = true;
+          } catch (err) {
+            log(`first registration failed with ${urls[i]}, trying the next: ${err.message}`);
+          }
+        }
+        if (!first) active = 0;
+        heartbeat = setInterval(() => void beat(), heartbeatMs);
         heartbeat.unref?.();
       }
       return this;

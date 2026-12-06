@@ -77,11 +77,12 @@ export class JobHandle extends EventEmitter {
 
 /**
  * Creates a client. With no `url` every job runs on this machine. With a `url` (a worker or an
- * orchestrator, same API) jobs go there; if it cannot be reached and `fallback` is 'local',
- * the job runs here instead.
+ * orchestrator, same API) jobs go there. `url` may be a list, in order of preference: a job goes to the
+ * first one that answers, and a job already submitted stays where it is. If none can be reached and
+ * `fallback` is 'local', the job runs here instead.
  *
  * @param {object} [opts]
- * @param {string} [opts.url]
+ * @param {string | string[]} [opts.url]    One URL, or an ordered list (primary first, then fallbacks).
  * @param {string} [opts.token]            A static bearer token.
  * @param {string} [opts.clientId]          With clientSecret: log in at the orchestrator (POST /v1/auth/token) instead of using a static token.
  * @param {string} [opts.clientSecret]
@@ -94,21 +95,31 @@ export class JobHandle extends EventEmitter {
  * @param {number} [opts.requestTimeoutMs]
  */
 export function createFleet({ url, token, clientId, clientSecret, tokenUrl, tokenResource, scope, fallback = 'local', local = {}, fetch: f = globalThis.fetch, requestTimeoutMs = 10000 } = {}) {
-  const base = url ? url.replace(/\/+$/, '') : null;
-  const login = (base || tokenUrl) && clientId && clientSecret ? createTokenProvider({ url: base, tokenUrl, resource: tokenResource, clientId, clientSecret, scope, fetch: f, timeoutMs: requestTimeoutMs }) : null;
-  const authHeaders = async (refresh = false) => {
+  // Ordered. A token issued by one orchestrator is not accepted by another (each has its own signing key), so each gets its own login.
+  const bases = (Array.isArray(url) ? url : url ? [url] : []).map(u => String(u).replace(/\/+$/, ''));
+  const logins = new Map();
+  const loginFor = b => {
+    if (!((b || tokenUrl) && clientId && clientSecret)) return null;
+    if (!logins.has(b)) logins.set(b, createTokenProvider({ url: b, tokenUrl, resource: tokenResource, clientId, clientSecret, scope, fetch: f, timeoutMs: requestTimeoutMs }));
+    return logins.get(b);
+  };
+  const authHeaders = async (b, refresh = false) => {
+    const login = loginFor(b);
     if (login) return { authorization: `Bearer ${await login.get({ refresh })}` };
     return token ? { authorization: `Bearer ${token}` } : {};
   };
+  // "Unreachable" means the next orchestrator in the list may still take the job; an answer such as 401 or 400 is final.
+  const isUnreachable = err => !(err instanceof FleetError) || err.status === 503 || err.status === 502;
   let manager = null;
   const localManager = () => (manager ??= new JobManager(local));
   const controllers = new Set();
 
-  async function request(method, path, body, extraHeaders = {}) {
+  async function request(b, method, path, body, extraHeaders = {}) {
+    const login = loginFor(b);
     for (let attempt = 0; ; attempt++) {
-      const res = await f(`${base}${path}`, {
+      const res = await f(`${b}${path}`, {
         method,
-        headers: { ...(await authHeaders(attempt > 0)), ...(body !== undefined && !Buffer.isBuffer(body) ? { 'content-type': 'application/json' } : {}), ...extraHeaders },
+        headers: { ...(await authHeaders(b, attempt > 0)), ...(body !== undefined && !Buffer.isBuffer(body) ? { 'content-type': 'application/json' } : {}), ...extraHeaders },
         body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body),
         signal: AbortSignal.timeout(requestTimeoutMs),
       });
@@ -148,21 +159,21 @@ export function createFleet({ url, token, clientId, clientSecret, tokenUrl, toke
     return handle;
   }
 
-  async function submitRemote(spec) {
-    const job = await request('POST', '/v1/jobs', spec);
+  async function submitRemote(spec, b) {
+    const job = await request(b, 'POST', '/v1/jobs', spec);
     const handle = new JobHandle(job.id, 'remote');
     handle.snapshot = job;
     handle.variant = job.variant ?? null;
     const ac = new AbortController();
     controllers.add(ac);
     const enc = encodeURIComponent(job.id);
-    handle._cancel = () => request('DELETE', `/v1/jobs/${enc}`);
-    handle._write = data => request('POST', `/v1/jobs/${enc}/stdin`, data, { 'content-type': 'application/octet-stream' });
-    handle._endStdin = () => request('POST', `/v1/jobs/${enc}/stdin/close`);
-    handle._stdout = async () => getStream(`${base}/v1/jobs/${enc}/stdout`, { headers: await authHeaders(), signal: ac.signal });
-    followJobEvents({ url: `${base}/v1/jobs/${enc}/events`, headers: authHeaders, signal: ac.signal, fetch: f, onEvent: e => handle._event(e) })
+    handle._cancel = () => request(b, 'DELETE', `/v1/jobs/${enc}`);
+    handle._write = data => request(b, 'POST', `/v1/jobs/${enc}/stdin`, data, { 'content-type': 'application/octet-stream' });
+    handle._endStdin = () => request(b, 'POST', `/v1/jobs/${enc}/stdin/close`);
+    handle._stdout = async () => getStream(`${b}/v1/jobs/${enc}/stdout`, { headers: await authHeaders(b), signal: ac.signal });
+    followJobEvents({ url: `${b}/v1/jobs/${enc}/events`, headers: () => authHeaders(b), signal: ac.signal, fetch: f, onEvent: e => handle._event(e) })
       .then(async () => {
-        handle.snapshot = await request('GET', `/v1/jobs/${enc}`).catch(() => handle.snapshot);
+        handle.snapshot = await request(b, 'GET', `/v1/jobs/${enc}`).catch(() => handle.snapshot);
         handle._resolve(handle.snapshot);
       })
       .catch(err => handle._reject(err))
@@ -172,7 +183,7 @@ export function createFleet({ url, token, clientId, clientSecret, tokenUrl, toke
 
   return {
     /** 'local' when no url is configured, else 'remote'. */
-    mode: base ? 'remote' : 'local',
+    mode: bases.length ? 'remote' : 'local',
 
     /**
      * Submits a job and returns its handle.
@@ -183,20 +194,33 @@ export function createFleet({ url, token, clientId, clientSecret, tokenUrl, toke
       const spec = parseSpec(input);
       // Choose the id here so a retry or a local fallback never runs the same job twice.
       spec.id ??= `job_${randomUUID()}`;
-      if (!base) return submitLocal(spec);
-      try {
-        return await submitRemote(spec);
-      } catch (err) {
-        const unreachable = !(err instanceof FleetError) || err.status === 503 || err.status === 502;
-        if (fallback === 'local' && unreachable) return submitLocal(spec);
-        throw err;
+      if (!bases.length) return submitLocal(spec);
+      let lastErr = null;
+      for (const b of bases) {
+        try {
+          return await submitRemote(spec, b);
+        } catch (err) {
+          if (!isUnreachable(err)) throw err;
+          lastErr = err;
+        }
       }
+      if (fallback === 'local') return submitLocal(spec);
+      throw lastErr;
     },
 
-    /** Capabilities of the remote side, or of this machine's runner in local mode. */
+    /** Capabilities of the remote side (the first one that answers), or of this machine's runner in local mode. */
     async capabilities() {
-      if (!base) return { slots: localManager().stats().pools, capabilities: await detectCapabilities(local.ffmpegPath) };
-      return request('GET', '/v1/capabilities');
+      if (!bases.length) return { slots: localManager().stats().pools, capabilities: await detectCapabilities(local.ffmpegPath) };
+      let lastErr = null;
+      for (const b of bases) {
+        try {
+          return await request(b, 'GET', '/v1/capabilities');
+        } catch (err) {
+          if (!isUnreachable(err)) throw err;
+          lastErr = err;
+        }
+      }
+      throw lastErr;
     },
 
     /** Stops following remote jobs and cancels local ones. */
