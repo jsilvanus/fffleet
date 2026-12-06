@@ -22,6 +22,10 @@ docker run -p 5100:5100 -e FFFLEET_TOKEN=secret ghcr.io/jsilvanus/fffleet-worker
 | `FFFLEET_ORCHESTRATOR_URL` | | Register and heartbeat here. |
 | `FFFLEET_WORKER_TOKEN` | | Token for the orchestrator. |
 | `FFFLEET_ADVERTISE_URL` | listen URL | URL the orchestrator should call this worker on. |
+| `FFFLEET_TUNNEL` | `off` | `auto` for a worker behind NAT: enrols with `FFFLEET_ENROLL_TOKEN` and keeps an `ssh -R` reverse tunnel to the orchestrator's sshd host. Needs `FFFLEET_ORCHESTRATOR_URL` and `FFFLEET_STATE_DIR`. The orchestrator then calls the worker through the tunnel with the worker's own secret, which the worker accepts as its token; `FFFLEET_TOKEN` is replaced by it. |
+| `FFFLEET_ENROLL_TOKEN` | | The orchestrator's enrol token. Needed only the first time (or when the state directory is gone). |
+| `FFFLEET_STATE_DIR` | | Keeps `tunnel.json` (the worker secret, 0600), the ed25519 key pair and `known_hosts`. Keep it across restarts. |
+| `FFFLEET_SSH_BIN`, `FFFLEET_SSH_KEYGEN_BIN` | `ssh`, `ssh-keygen` | System OpenSSH binaries for the tunnel. |
 | `FFFLEET_WORKER_ID` | `worker-<hostname>` | |
 | `FFFLEET_HEARTBEAT_MS` | `5000` | |
 | `FFFLEET_WORK_DIR` | `$TMPDIR/fffleet` | Scratch space for staged inputs and outputs. |
