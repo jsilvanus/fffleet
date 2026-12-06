@@ -746,10 +746,44 @@ export function createOrchestrator({
       }
       return true;
     }
+    // A tunnel worker's metrics are fetched through the orchestrator (its tunnel port is only on the sshd host).
+    const workerMetrics = path.match(/^\/v1\/workers\/([^/]+)\/metrics$/);
+    if (workerMetrics && req.method === 'GET') {
+      if (allowed(res, who, 'metrics')) {
+        const id = decodeURIComponent(workerMetrics[1]);
+        const worker = workers.get(id);
+        if (!worker || !tunnels?.get(id)) {
+          send(res, 404, { error: { code: 'NOT_FOUND', message: 'no tunnel worker with that id is registered' } });
+        } else {
+          try {
+            const r = await fetch(`${worker.url}/metrics`, { headers: workerHeaders(worker), signal: AbortSignal.timeout(5000) });
+            if (!r.ok) {
+              await r.body?.cancel().catch(() => {});
+              send(res, 502, { error: { code: 'WORKER_METRICS_FAILED', message: `worker ${id} answered HTTP ${r.status}` } });
+            } else {
+              res.writeHead(200, { 'content-type': r.headers.get('content-type') ?? 'text/plain; version=0.0.4', 'cache-control': 'no-store' });
+              res.end(Buffer.from(await r.arrayBuffer()));
+            }
+          } catch (err) {
+            send(res, 502, { error: { code: 'WORKER_METRICS_FAILED', message: `worker ${id} did not answer: ${err.message}` } });
+          }
+        }
+      }
+      return true;
+    }
     if (path === '/v1/sd/prometheus' && req.method === 'GET') {
       // Prometheus HTTP service discovery: one target per worker, scraped at its /metrics.
+      // Tunnel workers are the exception: the target is this orchestrator, at /v1/workers/<id>/metrics (see above),
+      // on the host and scheme Prometheus used to reach this endpoint.
       if (allowed(res, who, 'metrics')) {
+        const self = {
+          host: req.headers.host ?? new URL(url).host,
+          scheme: req.headers['x-forwarded-proto'] ?? (req.socket.encrypted ? 'https' : 'http'),
+        };
         send(res, 200, [...workers.values()].map(w => {
+          if (tunnels?.get(w.id)) {
+            return { targets: [self.host], labels: { __scheme__: self.scheme, __metrics_path__: `/v1/workers/${encodeURIComponent(w.id)}/metrics`, fffleet_worker: w.id } };
+          }
           const u = new URL(w.url);
           return { targets: [u.host], labels: { __scheme__: u.protocol.slice(0, -1), __metrics_path__: `${u.pathname.replace(/\/+$/, '')}/metrics`, fffleet_worker: w.id } };
         }));
