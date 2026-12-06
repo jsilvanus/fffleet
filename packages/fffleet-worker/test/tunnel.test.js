@@ -102,35 +102,47 @@ const waitFor = async (check, ms = 4000) => {
   return false;
 };
 
+// The fake ssh is a POSIX shebang script, and file modes are POSIX-only: those tests run on Linux and macOS.
+const posix = process.platform !== 'win32';
+const skipOnWindows = posix ? false : 'needs a POSIX fake ssh and file modes';
+
 describe('worker tunnel client', () => {
   let dir;
   let orch;
   let logs;
+  let clients;
   const log = msg => logs.push(msg);
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(tmpdir(), 'fffleet-tunnel-'));
     logs = [];
+    clients = [];
     orch = await fakeOrchestrator();
   });
   afterEach(async () => {
+    await Promise.all(clients.map(c => c.stop()));
     await orch.close();
     await rm(dir, { recursive: true, force: true });
   });
 
-  const client = (extra = {}) => createTunnelClient({
-    id: 'pi-1',
-    orchestratorUrl: orch.url,
-    enrollToken: ENROLL,
-    stateDir: path.join(dir, 'state'),
-    localPort: () => 5100,
-    generateKey: fakeKeygen,
-    backoff: { baseMs: 20, maxMs: 80, stableMs: 10_000 },
-    log,
-    ...extra,
-  });
+  // Every client made here is stopped in afterEach, so a failing test cannot leave an ssh child running.
+  const client = (extra = {}) => {
+    const c = createTunnelClient({
+      id: 'pi-1',
+      orchestratorUrl: orch.url,
+      enrollToken: ENROLL,
+      stateDir: path.join(dir, 'state'),
+      localPort: () => 5100,
+      generateKey: fakeKeygen,
+      backoff: { baseMs: 20, maxMs: 80, stableMs: 10_000 },
+      log,
+      ...extra,
+    });
+    clients.push(c);
+    return c;
+  };
 
-  test('enrols once, saves the secret and pins the host keys', async () => {
+  test('enrols once, saves the secret and pins the host keys', { skip: skipOnWindows }, async () => {
     const t = client({ sshBin: fakeSsh(dir).bin });
     await t.ensureEnrolled();
     assert.equal(orch.state.enrolled.id, 'pi-1');
@@ -139,8 +151,10 @@ describe('worker tunnel client', () => {
     // The public key sent has no options and no comment: exactly one ssh-ed25519 line.
     assert.match(orch.state.enrolled.publicKey, /^ssh-ed25519 [A-Za-z0-9+/=]+$/);
     const stateFile = path.join(dir, 'state', 'tunnel.json');
-    assert.equal(statSync(stateFile).mode & 0o777, 0o600);
-    assert.equal(statSync(path.join(dir, 'state', 'id_ed25519')).mode & 0o777, 0o600);
+    if (posix) {
+      assert.equal(statSync(stateFile).mode & 0o777, 0o600);
+      assert.equal(statSync(path.join(dir, 'state', 'id_ed25519')).mode & 0o777, 0o600);
+    }
     const knownHosts = readFileSync(path.join(dir, 'state', 'known_hosts'), 'utf8');
     assert.match(knownHosts, /^\[sshd\.test\]:2222 ssh-ed25519 /);
   });
@@ -159,7 +173,7 @@ describe('worker tunnel client', () => {
     await assert.rejects(other.ensureEnrolled(), /belongs to another worker/);
   });
 
-  test('starts ssh with an argv array that forwards the remote port to the worker', async () => {
+  test('starts ssh with an argv array that forwards the remote port to the worker', { skip: skipOnWindows }, async () => {
     const ssh = fakeSsh(dir);
     const t = client({ sshBin: ssh.bin });
     await t.ensureEnrolled();
@@ -178,7 +192,7 @@ describe('worker tunnel client', () => {
     assert.ok(argv.includes(`UserKnownHostsFile=${path.join(dir, 'state', 'known_hosts')}`));
   });
 
-  test('restarts a dead ssh with growing backoff', async () => {
+  test('restarts a dead ssh with growing backoff', { skip: skipOnWindows }, async () => {
     const ssh = fakeSsh(dir, 'exit');
     const t = client({ sshBin: ssh.bin });
     await t.ensureEnrolled();
@@ -189,7 +203,7 @@ describe('worker tunnel client', () => {
     assert.ok(logs.some(l => l.includes('retrying the tunnel in 40 ms')));
   });
 
-  test('rotates the key at half its TTL and restarts ssh on the new key', async () => {
+  test('rotates the key at half its TTL and restarts ssh on the new key', { skip: skipOnWindows }, async () => {
     orch = await (async () => {
       await orch.close();
       return fakeOrchestrator({ ttlMs: 600 });
@@ -210,7 +224,7 @@ describe('worker tunnel client', () => {
     assert.equal(existsSync(path.join(dir, 'state', 'id_ed25519.next')), false);
   });
 
-  test('rotates with the secret when the key file is lost, without the enrol token', async () => {
+  test('rotates with the secret when the key file is lost, without the enrol token', { skip: skipOnWindows }, async () => {
     await client().ensureEnrolled();
     const lost = path.join(dir, 'state', 'id_ed25519');
     rmSync(lost, { force: true });
@@ -244,7 +258,7 @@ describe('worker tunnel client', () => {
     assert.equal(args[args.indexOf('-R') + 1], '[::1]:7100:127.0.0.1:5100');
   });
 
-  test('stop ends the ssh child', async () => {
+  test('stop ends the ssh child', { skip: skipOnWindows }, async () => {
     const ssh = fakeSsh(dir);
     const t = client({ sshBin: ssh.bin });
     await t.ensureEnrolled();
@@ -256,7 +270,7 @@ describe('worker tunnel client', () => {
     assert.equal(ssh.runs().length, before);
   });
 
-  test('a worker registers with its tunnel secret, and accepts only that secret', async () => {
+  test('a worker registers with its tunnel secret, and accepts only that secret', { skip: skipOnWindows }, async () => {
     const ssh = fakeSsh(dir);
     const w = createWorker({
       id: 'pi-1',
