@@ -10,6 +10,8 @@ import { createFleet } from 'fffleet';
 import { ORCHESTRATOR_BIN, WORKER_BIN, api, startBin, tempDir, waitFor } from '../helpers/index.js';
 
 const exec = promisify(execFile);
+// The PDF test needs poppler-utils on the worker; without it the test is skipped (the unit tests say the same).
+const hasPoppler = await exec('pdfinfo', ['-v']).then(() => true, err => err.code !== 'ENOENT');
 const TOKEN = 'client-secret';
 const WORKER_TOKEN = 'worker-secret';
 let tmp, orchestrator, worker, fleet, png, pdfPath;
@@ -71,7 +73,7 @@ test('an image job runs isolated and returns its WebP inline', async () => {
   assert.ok(out.base64.length > 0);
 });
 
-test('a pdf job reports the page count', async () => {
+test('a pdf job reports the page count', { skip: !hasPoppler && 'poppler-utils is not installed' }, async () => {
   const job = await fleet.submit({
     id: 'pdf-e2e-1',
     kind: 'batch',
