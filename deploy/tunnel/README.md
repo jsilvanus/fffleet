@@ -71,8 +71,11 @@ EOT
 
 - `FFFLEET_TUNNEL_URL` is the orchestrator address on a private network. Use
   `https://` if the orchestrator sits behind TLS on a private name.
-- `FFFLEET_TUNNEL_TOKEN` is a token with the `tunnel` scope only. Do not reuse the
-  worker or job tokens. Rotate it by editing this file and restarting the reaper.
+- `FFFLEET_TUNNEL_TOKEN` must be the same value as `FFFLEET_TUNNEL_TOKEN` on the
+  orchestrator. The orchestrator accepts it only on the two helper endpoints, and it
+  has no other scope. Generate it with `node -e 'console.log(require("crypto").randomBytes(32).toString("base64url"))'`,
+  and do not reuse the admin, worker or enrol tokens. To rotate it, change it on the
+  orchestrator and in this file, then restart the orchestrator and the reaper.
 
 ## 4. Install the sshd drop-in
 

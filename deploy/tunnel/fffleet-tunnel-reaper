@@ -8,8 +8,9 @@
 #
 # Config: /etc/fffleet/tunnel.env (same file as the keys helper), containing
 #   FFFLEET_TUNNEL_URL=http://<orchestrator private address>:<port>
-#   FFFLEET_TUNNEL_TOKEN=<tunnel-sshd scope token>
-# Optional: FFFLEET_REAPER_INTERVAL, FFFLEET_TUNNEL_USER (default fftunnel).
+#   FFFLEET_TUNNEL_TOKEN=<same value as the orchestrator's FFFLEET_TUNNEL_TOKEN>
+# Optional: FFFLEET_REAPER_INTERVAL, FFFLEET_TUNNEL_USER (default fftunnel),
+# FFFLEET_REAPER_ONCE=1 (run one pass and exit; used by test/deploy/tunnel-reaper.test.js).
 #
 # Expected reply from GET /v1/tunnel/revoked: plain text, one port per line.
 
@@ -33,17 +34,34 @@ listener_pid() {
     sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -n 1
 }
 
+# True for the command line of an sshd session of the tunnel account. OpenSSH names the
+# session process `sshd: <user>` before 9.8 and `sshd-session: <user>` from 9.8 on. The
+# name must end there, or continue with `@` (the session tag) or a space, so that a user
+# such as fftunnel2 does not match fftunnel.
+is_tunnel_session() {
+  case "$1" in
+    "sshd: $TUNNEL_USER"|"sshd: $TUNNEL_USER "*|"sshd: $TUNNEL_USER@"*) return 0 ;;
+    "sshd-session: $TUNNEL_USER"|"sshd-session: $TUNNEL_USER "*|"sshd-session: $TUNNEL_USER@"*) return 0 ;;
+  esac
+  return 1
+}
+
 kill_port() {
   port=$1
   pid=$(listener_pid "$port")
   [ -n "$pid" ] || return 0
-  owner=$(ps -o user= -p "$pid" 2>/dev/null | tr -d ' ')
   args=$(ps -o args= -p "$pid" 2>/dev/null)
-  case "$args" in
-    "sshd: $TUNNEL_USER"*) ;;
-    *) log "port $port held by pid $pid ($args), not an $TUNNEL_USER session; not touching it"; return 0 ;;
-  esac
-  [ "$owner" = "$TUNNEL_USER" ] || [ -z "$owner" ] || { log "pid $pid owner mismatch"; return 0; }
+  if ! is_tunnel_session "$args"; then
+    log "port $port held by pid $pid ($args), not an $TUNNEL_USER session; not touching it"
+    return 0
+  fi
+  # Compare numeric uids: the user column of ps is truncated to 8 characters.
+  uid=$(ps -o uid= -p "$pid" 2>/dev/null | tr -d ' ')
+  want=$(id -u "$TUNNEL_USER" 2>/dev/null) || want=""
+  if [ -z "$want" ] || [ "$uid" != "$want" ]; then
+    log "pid $pid on port $port is owned by uid '${uid:-?}', not $TUNNEL_USER (uid '${want:-?}'); not touching it"
+    return 0
+  fi
   log "ending revoked tunnel on port $port (pid $pid)"
   kill -TERM "$pid" 2>/dev/null || true
 }
@@ -58,5 +76,6 @@ while :; do
     [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || continue
     kill_port "$PORT"
   done
+  [ -n "${FFFLEET_REAPER_ONCE:-}" ] && exit 0
   sleep "$INTERVAL"
 done

@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createTunnelClient, parseTunnelParams, sshArgs } from '../src/tunnel.js';
+import { createTunnelClient, isPrivateHost, parseTunnelParams, plaintextWarning, sshArgs } from '../src/tunnel.js';
 import { createWorker } from '../src/worker.js';
 
 const ENROLL = 'enrol-token-for-tests-0123456789';
@@ -258,6 +258,20 @@ describe('worker tunnel client', () => {
     assert.equal(args[args.indexOf('-R') + 1], '[::1]:7100:127.0.0.1:5100');
   });
 
+  test('a key lifetime longer than a timer holds does not rotate at once', { skip: skipOnWindows }, async () => {
+    // Half of 60 days is past 2^31 - 1 ms: an unclamped timer would fire immediately and rotate in a loop.
+    orch = await (async () => {
+      await orch.close();
+      return fakeOrchestrator({ ttlMs: 60 * 24 * 3600 * 1000 });
+    })();
+    const t = client({ sshBin: fakeSsh(dir).bin });
+    await t.ensureEnrolled();
+    await t.start();
+    await new Promise(r => setTimeout(r, 300));
+    assert.equal(orch.state.rotations, 0);
+    await t.stop();
+  });
+
   test('stop ends the ssh child', { skip: skipOnWindows }, async () => {
     const ssh = fakeSsh(dir);
     const t = client({ sshBin: ssh.bin });
@@ -294,5 +308,26 @@ describe('worker tunnel client', () => {
     } finally {
       await w.stop();
     }
+  });
+});
+
+describe('plaintext http warning', () => {
+  test('loopback and private addresses are fine', () => {
+    for (const url of ['http://127.0.0.1:5000', 'http://localhost:5000', 'http://10.0.0.2:7000', 'http://192.168.1.5', 'http://172.20.0.3:5000', 'http://[::1]:5000', 'http://[fd00::5]:5000', 'https://fleet.example']) {
+      assert.equal(plaintextWarning(url), null, url);
+    }
+  });
+
+  test('plain http to a public or unknown host gets a warning, and host names are not looked up', () => {
+    assert.match(plaintextWarning('http://8.8.8.8:5000'), /plain http.*enrolment token.*https/);
+    assert.match(plaintextWarning('http://fleet.example'), /plain http/);
+    assert.match(plaintextWarning('http://172.32.0.1'), /plain http/);
+    assert.equal(plaintextWarning('not a url'), null);
+  });
+
+  test('isPrivateHost reads IPv6 by its form, not by its first letters', () => {
+    assert.equal(isPrivateHost('fcserver.example'), false);
+    assert.equal(isPrivateHost('fe80::1'), true);
+    assert.equal(isPrivateHost('2001:db8::1'), false);
   });
 });

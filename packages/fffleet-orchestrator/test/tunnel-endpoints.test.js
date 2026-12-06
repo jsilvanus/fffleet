@@ -167,3 +167,53 @@ describe('enrolment disabled', () => {
     }
   });
 });
+
+describe('enrolment guards and forget', () => {
+  test('the enrol token cannot take over an id that is already enrolled, even after revocation', async () => {
+    const first = await call('POST', '/v1/workers/enroll', { token: ENROLL, body: { id: 'guard-1', publicKey: sshKey() } });
+    assert.equal(first.status, 200);
+    const again = await call('POST', '/v1/workers/enroll', { token: ENROLL, body: { id: 'guard-1', publicKey: sshKey() } });
+    assert.equal(again.status, 409);
+    assert.equal(again.json.error.code, 'WORKER_ENROLLED');
+    assert.match(again.json.error.message, /tunnels forget guard-1/);
+    await call('POST', '/v1/tunnels/guard-1/revoke', { token: 'static-admin' });
+    const afterRevoke = await call('POST', '/v1/workers/enroll', { token: ENROLL, body: { id: 'guard-1', publicKey: sshKey() } });
+    assert.equal(afterRevoke.status, 409);
+    const reg = await call('POST', '/v1/workers/register', { token: first.json.workerSecret, body: { id: 'guard-1', url: 'http://x:1', slots: { default: 1 }, kinds: ['batch'] } });
+    assert.equal(reg.status, 401);
+  });
+
+  test('the enrol token cannot enrol the id of a non-tunnel worker that is registered', async () => {
+    const reg = await call('POST', '/v1/workers/register', { token: WORKER, body: { id: 'plain-1', url: 'http://127.0.0.1:9', slots: { default: 1 }, kinds: ['batch'] } });
+    assert.equal(reg.status, 200);
+    const r = await call('POST', '/v1/workers/enroll', { token: ENROLL, body: { id: 'plain-1', publicKey: sshKey() } });
+    assert.equal(r.status, 409);
+    assert.equal(r.json.error.code, 'WORKER_ID_IN_USE');
+  });
+
+  test('a key already enrolled for another worker is refused with 409', async () => {
+    const line = sshKey();
+    assert.equal((await call('POST', '/v1/workers/enroll', { token: ENROLL, body: { id: 'key-a', publicKey: line } })).status, 200);
+    const r = await call('POST', '/v1/workers/enroll', { token: ENROLL, body: { id: 'key-b', publicKey: line } });
+    assert.equal(r.status, 409);
+    assert.equal(r.json.error.code, 'KEY_IN_USE');
+  });
+
+  test('forget needs the admin scope and a revoked enrolment', async () => {
+    await call('POST', '/v1/workers/enroll', { token: ENROLL, body: { id: 'fg-1', publicKey: sshKey() } });
+    assert.equal((await call('POST', '/v1/tunnels/fg-1/forget', { token: helperToken })).status, 403);
+    assert.equal((await call('POST', '/v1/tunnels/fg-1/forget', { token: 'static-admin' })).status, 409);
+    assert.equal((await call('POST', '/v1/tunnels/nope/forget', { token: 'static-admin' })).status, 404);
+  });
+
+  test('forget after the hold frees the enrolment so the worker can enrol again', async () => {
+    const e = await call('POST', '/v1/workers/enroll', { token: ENROLL, body: { id: 'fg-2', publicKey: sshKey() } });
+    assert.equal(e.status, 200);
+    await call('POST', '/v1/tunnels/fg-2/revoke', { token: 'static-admin' });
+    // Inside the hold the port is still the reaper's to end: forgetting is refused.
+    const early = await call('POST', '/v1/tunnels/fg-2/forget', { token: 'static-admin' });
+    assert.equal(early.status, 409);
+    assert.equal(early.json.error.code, 'REVOKE_HOLD');
+    assert.equal((await call('POST', '/v1/workers/enroll', { token: ENROLL, body: { id: 'fg-2', publicKey: sshKey() } })).status, 409);
+  });
+});

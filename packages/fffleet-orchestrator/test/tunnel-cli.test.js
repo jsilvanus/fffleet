@@ -42,6 +42,21 @@ test('tunnels revoke posts to the revoke endpoint', async () => {
   assert.match(r.out[0], /tunnel of pi-1 revoked \(port 7100\)/);
 });
 
+test('tunnels forget posts to the forget endpoint', async () => {
+  const { f, calls } = fakeFetch({
+    'POST /v1/tunnels/pi-1/forget': { body: { id: 'pi-1', port: 7100, forgotten: true } },
+  });
+  const r = await run(['forget', 'pi-1', '--url', 'https://fleet.example/'], { FFFLEET_ADMIN_TOKEN: 'adm' }, f);
+  assert.equal(r.code, 0);
+  assert.equal(calls[0].url, 'https://fleet.example/v1/tunnels/pi-1/forget');
+  assert.match(r.out[0], /tunnel enrolment of pi-1 forgotten \(port 7100 released\)/);
+});
+
+test('tunnels forget without an id is a usage error', async () => {
+  const r = await run(['forget'], { FFFLEET_ORCHESTRATOR_URL: 'https://x' }, () => { throw new Error('no network expected'); });
+  assert.equal(r.code, 2);
+});
+
 test('admin client credentials are exchanged for a token first', async () => {
   const { f, calls } = fakeFetch({
     'POST /v1/auth/token': { body: { access_token: 'tok-from-login' } },

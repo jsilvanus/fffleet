@@ -26,9 +26,10 @@ docker run -p 5000:5000 -e FFFLEET_TOKEN=... -e FFFLEET_WORKER_TOKEN=... ghcr.io
 | `FFFLEET_HEARTBEAT_TIMEOUT_MS` | `15000` | |
 | `FFFLEET_ENROLL_TOKEN` | | Shared secret that admits new tunnel workers (`POST /v1/workers/enroll`). Enrolment is off without it. Treat it as a secret; it grants nothing else. |
 | `FFFLEET_TUNNEL_HOST` | | The sshd host tunnel workers connect to. Required with `FFFLEET_ENROLL_TOKEN`. |
+| `FFFLEET_TUNNEL_TOKEN` | | Static bearer for the sshd host's helpers (`deploy/tunnel`). It has the `tunnel` scope only, is accepted on `GET /v1/tunnel/authorized-keys` and `GET /v1/tunnel/revoked` only, and must differ from the other tokens (startup refuses otherwise). Without it, in open mode (no token, clients or issuer) the helpers answer 403. Put the same value in the sshd host's `/etc/fffleet/tunnel.env`. |
 | `FFFLEET_TUNNEL_SSH_PORT`, `FFFLEET_TUNNEL_USER` | `22`, `fftunnel` | Where and as whom workers connect. |
 | `FFFLEET_TUNNEL_BIND` | `127.0.0.1` | Address on the sshd host where each tunnel listens (`permitlisten`). Use the docker bridge address when the orchestrator runs in a container. |
-| `FFFLEET_TUNNEL_PORTS` | `7100-7199` | Ports tunnels may use. Each worker id keeps one port, also after revocation. |
+| `FFFLEET_TUNNEL_PORTS` | `7100-7199` | Ports tunnels may use. Each worker id keeps one port. A revoked port is held 10 minutes, then released; the id stays blocked until `tunnels forget`. |
 | `FFFLEET_TUNNEL_KEY_TTL` | `7d` | How long a worker's key stays valid without rotation. |
 | `FFFLEET_TUNNEL_HOST_KEYS_FILE` | | The sshd host's public keys, one `ssh-…` line each. Workers pin them. Without it workers cannot open a tunnel. |
 | `FFFLEET_MAX_QUEUED` | `1000` | Above this, submissions get 503. |
