@@ -45,6 +45,8 @@ async function run(msg) {
     const mod = await import(msg.module);
     const entry = [mod.default].flat().find(e => e && e.type === msg.type);
     if (!entry || typeof entry.run !== 'function') throw new FleetError('INTERNAL', `module does not export executor "${msg.type}"`);
+    // A cancel can overtake the start message. An executor must not begin an aborted job.
+    if (controller.signal.aborted) throw controller.signal.reason;
     const result = await entry.run(msg.spec, rt);
     outcome = { t: 'done', result: result ?? {} };
   } catch (err) {
