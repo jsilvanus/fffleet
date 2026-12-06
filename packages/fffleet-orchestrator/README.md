@@ -53,7 +53,7 @@ License: EUPL-1.2
 
 ## Dashboard
 
-The orchestrator serves a small dashboard at `/ui/` (set `ui: false` in the library options to turn it off). It has no build step and no data of its own: the page asks you to log in with a client that has the `admin` scope, gets a token from `POST /v1/auth/token`, and then polls `GET /v1/workers` and `GET /v1/jobs` once a second. It shows the number of nodes (distinct worker hosts), workers, slots in use, running and queued jobs, the worker kinds (batch, stream) and pools, and the running jobs. The token is kept in `sessionStorage` only, so it ends with the tab.
+The orchestrator serves a small dashboard at `/ui/` (set `ui: false` in the library options to turn it off). It has no build step and no data of its own: the page asks you to log in with a client that has the `admin` scope, gets a token from `POST /v1/auth/token`, and then polls `GET /v1/workers` and `GET /v1/jobs` once a second. It shows the number of nodes (distinct worker hosts), workers, slots in use, running and queued jobs, the worker kinds (batch, stream) and pools, and the running jobs. Below that, a **Worker tunnels** table lists the tunnel enrolments from `GET /v1/tunnels` (worker id, port, status connected/offline/revoked, key expiry, key fingerprint) with a Revoke button. Revoking is two clicks and calls `POST /v1/tunnels/{id}/revoke`, which drops the worker from the pool as `WORKER_REVOKED`. Key rotation is not on the page: `rotate-key` needs the worker's own secret, not an admin token. The token is kept in `sessionStorage` only, so it ends with the tab.
 
 ## Placement rules
 

@@ -90,3 +90,7 @@ table { width: 100%; border-collapse: collapse; background: var(--card); }
 th, td { text-align: left; padding: 0.45rem 0.55rem; border-bottom: 1px solid var(--line); }
 th { font-size: 0.85rem; color: var(--muted); font-weight: 600; }
 td { font-variant-numeric: tabular-nums; word-break: break-all; }
+button.danger { background: var(--bad); border-color: var(--bad); padding: 0.3rem 0.6rem; }
+.status-revoked { color: var(--bad); }
+.status-connected { color: var(--accent); }
+.status-offline { color: var(--muted); }
