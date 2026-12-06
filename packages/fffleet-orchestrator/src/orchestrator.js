@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createAutoscaler } from './autoscaler.js';
 import { normalizePlacement, preferenceFor } from './placement.js';
@@ -9,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { FleetError, JobRecord, createTokenProvider, byPriority, canonicalJson, followJobEvents, implicitRequirements, normalizeKinds, normalizeSlots, parseSpec, pruneFinished, resolveVariant, satisfies } from 'fffleet';
 import {
   Registry, allowed, checkBearer, close, createApiHandler, createAuthenticator, createClientStore, createTokenSigner, createTokenVerifier,
-  bearerOf, createExternalIssuer, getStream, issueToken, jobMetrics, listen, loadSigningKey, processMetrics, readBody, readJson, send, sendError,
+  bearerOf, createExternalIssuer, getStream, issueToken, jobMetrics, listen, loadSigningKey, principal, processMetrics, readBody, readJson, send, sendError,
 } from 'fffleet/server';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -41,8 +42,9 @@ const REDISPATCH_DELAY_MS = 500;
  *   `audience` is this orchestrator's resource identifier. `scopes` maps external scope names to jobs/worker/dispatch/admin/metrics (default fleet:submit, fleet:work, fleet:dispatch, fleet:admin, fleet:metrics).
  *   `workerIdPrefix`: a worker token may also register ids that start with it (otherwise the id must equal the token's `sub`).
  *   `dispatch`: { tokenUrl, clientId, clientSecret, resource, scope? } the orchestrator logs in with to call workers that did not register with a long-lived secret; `resource` is the workers' audience.
- * @param {object | null} [opts.tunnel]         Worker tunnels (see README "Workers behind NAT"): { enrollToken, host, sshPort, user, bind, ports, keyTtlMs, hostKeys }.
+ * @param {object | null} [opts.tunnel]         Worker tunnels (see README "Workers behind NAT"): { enrollToken, host, sshPort, user, bind, ports, keyTtlMs, hostKeys, sshdToken }.
  *   `enrollToken` admits new workers; `host` is the sshd host they connect to; `bind` is the address the tunnels listen on there.
+ *   `sshdToken` is the static bearer of the sshd helpers (`tunnel` scope only, the two helper endpoints only).
  * @param {string | null} [opts.workerToken]    Bearer token workers register with; also sent to workers.
  * @param {number} [opts.heartbeatTimeoutMs]    A worker silent this long is dropped and its jobs fail.
  * @param {number} [opts.sweepMs]
@@ -84,7 +86,12 @@ export function createOrchestrator({
   log = () => {},
 } = {}) {
   const placement = normalizePlacement(placementRules);
-  const tunnelConfig = { host: null, sshPort: 22, user: 'fftunnel', bind: '127.0.0.1', hostKeys: [], enrollToken: null, ...(tunnel ?? {}) };
+  const tunnelConfig = { host: null, sshPort: 22, user: 'fftunnel', bind: '127.0.0.1', hostKeys: [], enrollToken: null, sshdToken: null, ...(tunnel ?? {}) };
+  // The sshd helpers' static credential (see helperAllowed). It must not equal any other secret, so it can never open the job or worker API.
+  const sshdToken = tunnelConfig.sshdToken || null;
+  if (sshdToken && [token, workerToken, tunnelConfig.enrollToken].some(other => other && other.length === sshdToken.length && timingSafeEqual(Buffer.from(other), Buffer.from(sshdToken)))) {
+    throw new Error('the tunnel sshd token (FFFLEET_TUNNEL_TOKEN) must differ from FFFLEET_TOKEN, FFFLEET_WORKER_TOKEN and FFFLEET_ENROLL_TOKEN');
+  }
   /** Tunnel enrolments (tunnels.js). Opened in start(), before the HTTP server listens. */
   let tunnels = null;
   /** @type {Map<string, Worker>} */
@@ -113,12 +120,16 @@ export function createOrchestrator({
   const clientStore = createClientStore(clients);
   const signer = createTokenSigner({ privateKey: signingKey ?? loadSigningKey(signingKeyFile), ttlSeconds: tokenTtlSeconds });
   const external = oidc ? createExternalIssuer({ issuer: oidc.issuer, jwksUrl: oidc.jwksUrl, audience: oidc.audience, scopes: oidc.scopes, fetch: oidc.fetch }) : null;
-  const authenticateRaw = createAuthenticator({
+  const authenticateBase = createAuthenticator({
     token,
     verify: clientStore ? createTokenVerifier({ getKey: kid => (kid === signer.kid ? signer.publicKey : null) }) : null,
     isActive: sub => clientStore?.has(sub) ?? false,
     external,
   });
+  // Open mode: no token, no clients file and no issuer, so every request is admin. The sshd helpers still need their token then.
+  const authOpen = !token && !clientStore && !oidc;
+  // The sshd token authenticates as the `tunnel` scope only, so it is refused everywhere but the two helper endpoints.
+  const authenticateRaw = async req => (sshdToken && checkBearer(req, sshdToken) ? principal('tunnel-sshd', ['tunnel']) : authenticateBase(req));
   // A client id that exists in the clients file and also comes with a token from the issuer would share jobs: say so once.
   const warnedIds = new Set();
   const authenticate = async req => {
@@ -618,6 +629,22 @@ export function createOrchestrator({
     },
   };
 
+  /**
+   * Who may read the sshd helpers' data (authorized keys, revoked ports): the `tunnel` scope, which is the static
+   * sshd token or a client or issuer token that has it. In open mode only the static sshd token gets in, and with no
+   * sshd token configured the helpers answer 403 rather than being open.
+   */
+  function helperAllowed(req, res, who) {
+    if (!authOpen) return allowed(res, who, 'tunnel');
+    if (!sshdToken) {
+      send(res, 403, { error: { code: 'FORBIDDEN', message: 'the tunnel helper endpoints need FFFLEET_TUNNEL_TOKEN (open mode serves no helper data without it)' } });
+      return false;
+    }
+    if (checkBearer(req, sshdToken)) return true;
+    send(res, 401, { error: { code: 'UNAUTHORIZED', message: 'missing or wrong tunnel token' } }, { 'www-authenticate': 'Bearer realm="fffleet"' });
+    return false;
+  }
+
   async function extraRoutes(req, res, reqUrl, who) {
     const path = reqUrl.pathname;
     if (ui && (await serveUi(req, res, path))) return true;
@@ -718,7 +745,7 @@ export function createOrchestrator({
     if (path === '/v1/tunnel/authorized-keys' && req.method === 'GET') {
       // For the sshd helper (fffleet-tunnel-keys): one authorized_keys line per valid key of this fingerprint.
       // Anything it does not recognise gets an empty answer, which sshd reads as "no key".
-      if (allowed(res, who, 'tunnel')) {
+      if (helperAllowed(req, res, who)) {
         const fp = reqUrl.searchParams.get('fp') ?? '';
         const entries = /^SHA256:[A-Za-z0-9+/]{43}$/.test(fp) ? tunnels.validKeysFor(fp) : [];
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
@@ -728,7 +755,7 @@ export function createOrchestrator({
     }
     if (path === '/v1/tunnel/revoked' && req.method === 'GET') {
       // For the reaper on the sshd host (fffleet-tunnel-reaper): plain text, one port per line; live sessions on them end.
-      if (allowed(res, who, 'tunnel')) {
+      if (helperAllowed(req, res, who)) {
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
         res.end(tunnels.revoked().map(r => `${r.port}\n`).join(''));
       }

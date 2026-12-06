@@ -8,7 +8,7 @@
 #
 # Config: /etc/fffleet/tunnel.env (same file as the keys helper), containing
 #   FFFLEET_TUNNEL_URL=http://<orchestrator private address>:<port>
-#   FFFLEET_TUNNEL_TOKEN=<tunnel-sshd scope token>
+#   FFFLEET_TUNNEL_TOKEN=<same value as the orchestrator's FFFLEET_TUNNEL_TOKEN>
 # Optional: FFFLEET_REAPER_INTERVAL, FFFLEET_TUNNEL_USER (default fftunnel).
 #
 # Expected reply from GET /v1/tunnel/revoked: plain text, one port per line.

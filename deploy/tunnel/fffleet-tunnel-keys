@@ -8,7 +8,7 @@
 #
 # Config: /etc/fffleet/tunnel.env (root:fffleet-keys, mode 0640), containing
 #   FFFLEET_TUNNEL_URL=http://<orchestrator private address>:<port>
-#   FFFLEET_TUNNEL_TOKEN=<tunnel-sshd scope token>
+#   FFFLEET_TUNNEL_TOKEN=<same value as the orchestrator's FFFLEET_TUNNEL_TOKEN>
 
 set -u
 PATH="${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
