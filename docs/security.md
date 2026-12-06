@@ -14,7 +14,7 @@ Because `ffmpeg.args` and the endpoint URIs come from the submitter:
 - `http(s):` inputs are fetched by the worker, which can reach the worker's network: internal services, cloud metadata (`169.254.169.254`) and so on (server-side request forgery from the submitter's point of view). Redirects are followed.
 - ffmpeg can open playlists, concat lists, subtitle files and `http` sources that reference further URLs or local files. fffleet does not add `-protocol_whitelist`.
 - The `ffprobe` job type reads the same way.
-- Custom executors (`FFFLEET_EXECUTORS`) are code loaded into the worker.
+- Custom executors (`FFFLEET_EXECUTORS`) are code loaded into the worker. An executor marked `isolate: true` runs each job in a child process instead (see *Isolated executors* below), so a crash, an out-of-memory error or a hang fails that one job; the rest of the worker is unaffected. Isolation does not make the code safe: the child runs as the same user with the same file access.
 
 None of this is a bug; it is the contract. It means:
 
@@ -59,6 +59,16 @@ An app with the `jobs` scope can list, read, follow, cancel, write to and read f
 ### Transport
 
 Tokens and client secrets travel in HTTP headers/bodies. fffleet serves plain HTTP: terminate TLS in front of the orchestrator (Caddy, nginx, Traefik) whenever the path between apps and orchestrator is not a network you fully control. Keep orchestrator-to-worker traffic on a private network (it carries the worker token and job specs). Ordinary reverse proxies work; disable response buffering for `/v1/jobs/:id/events` and `/stdout` (the servers send `x-accel-buffering: no`).
+
+## Isolated executors
+
+An executor with `isolate: true` (`fffleet/src/isolate.js`) runs each job in a forked Node child process. Parent and child talk over IPC only: the spec, progress, state and the result cross it as JSON.
+
+- **A crash costs one job.** A child that exits without an answer fails its job with `EXECUTOR_CRASHED` (exit code and signal in `details`). Out-of-memory fails it with `EXECUTOR_OUT_OF_MEMORY`. The worker keeps serving its other jobs.
+- **Memory:** the child's V8 heap is limited by `memoryMb` (default 512). Native memory, such as libvips buffers or poppler, is not counted by V8: set container limits for that.
+- **Cancel and timeout** send the child an abort over IPC. A child still alive after 5 seconds is killed with SIGKILL. A job that has no `timeoutMs` in its spec can have an executor default `timeoutMs`.
+- **Not shared with the parent:** the input cache (two processes must not share its index), and any function object. The module must be loaded by file URL in the child, so only executors exported from a module can be isolated.
+- **The child's environment** is the worker's environment. Secrets in `spec.redact` are removed from stderr tails.
 
 ## Tunnel workers
 

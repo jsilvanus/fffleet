@@ -32,7 +32,7 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
  * @param {string | null} [opts.advertiseUrl]       URL the orchestrator should call; defaults to the listen URL.
  * @param {number} [opts.heartbeatMs]
  * @param {number} [opts.progressIntervalMs]
- * @param {Record<string, Function>} [opts.executors]  Extra job types: type -> (spec, runtime) => Promise<result>.
+ * @param {Record<string, Function | object>} [opts.executors]  Extra job types: type -> (spec, runtime) => Promise<result>, or an isolated descriptor { isolate: true, module, memoryMb?, timeoutMs? }.
  * @param {object | null} [opts.s3]                   S3 settings (see s3ConfigFromEnv); adds the scheme:s3 capability.
  * @param {object | null} [opts.oidc]               Tokens from an external OIDC issuer: { issuer, jwksUrl, audience, scopes?, fetch? }. `audience` is this worker's resource identifier; the orchestrator's dispatch token must carry the `dispatch` scope for it.
  * @param {string | { get(): Promise<string> } | null} [opts.orchestratorToken]  Worker token, or a token provider (createTokenProvider) that is asked for a fresh token on every registration and heartbeat.

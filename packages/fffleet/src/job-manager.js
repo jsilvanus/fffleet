@@ -10,6 +10,7 @@ import { createS3Client } from './s3.js';
 import { runFfmpegJob } from './executor.js';
 import { runFfprobeJob } from './ffprobe.js';
 import { runFlashAnalysisJob } from './flash-analysis.js';
+import { isIsolated, isolatedExecutor } from './isolate.js';
 import { FleetError, JobRecord, byPriority, pruneFinished } from './job-record.js';
 
 /**
@@ -64,12 +65,25 @@ export class JobManager extends EventEmitter {
     this.maxQueued = maxQueued;
     this.keepFinished = keepFinished;
     this.progressIntervalMs = progressIntervalMs;
-    this.executors = { ffmpeg: runFfmpegJob, ffprobe: runFfprobeJob, 'flash-analysis': runFlashAnalysisJob, ...executors };
+    this.s3 = !s3 ? null : typeof s3.getFile === 'function' ? s3 : createS3Client({ fetch: fetchImpl, ...s3 });
+    // Isolated executors rebuild their S3 client in the child from these settings (a client cannot cross the process boundary).
+    const s3Settings = s3 && typeof s3.getFile !== 'function' ? s3 : null;
+    this.executors = { ffmpeg: runFfmpegJob, ffprobe: runFfprobeJob, 'flash-analysis': runFlashAnalysisJob };
+    for (const [type, entry] of Object.entries(executors)) {
+      if (isIsolated(entry)) {
+        this.executors[type] = isolatedExecutor({ ...entry, type }, { s3: s3Settings });
+      } else if (typeof entry === 'function') {
+        this.executors[type] = entry;
+      } else if (entry && typeof entry.run === 'function') {
+        this.executors[type] = entry.run;
+      } else {
+        throw new Error(`executor "${type}" must be a function or an { isolate, module } descriptor`);
+      }
+    }
     this.workerId = workerId;
     this.capabilities = capabilities;
     this.fetch = fetchImpl;
     this.cache = cache ? createInputCache({ dir: cache.dir, maxBytes: cache.maxBytes === undefined ? undefined : parseSize(cache.maxBytes) }) : null;
-    this.s3 = !s3 ? null : typeof s3.getFile === 'function' ? s3 : createS3Client({ fetch: fetchImpl, ...s3 });
     /** @type {Map<string, JobRecord & { run?: any }>} */
     this.jobs = new Map();
     /** @type {JobRecord[]} */

@@ -235,6 +235,21 @@ export interface ExecutorResult {
 
 export type Executor = (spec: JobSpec & { id: string }, runtime: ExecutorRuntime) => Promise<ExecutorResult>;
 
+/**
+ * An executor that runs each job in a child process (see security.md, "Isolated executors").
+ * `module` is a file: URL of the module whose default export lists { type, run } entries; the child imports it.
+ */
+export interface IsolatedExecutor {
+  isolate: true;
+  module: string;
+  /** Used when the job spec has no timeoutMs. */
+  timeoutMs?: number;
+  /** V8 heap limit of the child, in MB (default 512, at least 16). */
+  memoryMb?: number;
+  /** The in-process function, kept for reference; the child calls its own copy. */
+  run?: Executor;
+}
+
 export interface JobManagerOptions {
   /** Slots per class pool, e.g. { default: 2, stream: 1 }, 'default=2,stream=1', or 'auto' / 'auto:N' (sized from the CPU count; N cores per slot). */
   slots?: Record<string, number> | string;
@@ -245,7 +260,7 @@ export interface JobManagerOptions {
   maxQueued?: number;
   keepFinished?: number;
   progressIntervalMs?: number;
-  executors?: Record<string, Executor>;
+  executors?: Record<string, Executor | IsolatedExecutor>;
   workerId?: string | null;
   /** This runner's capabilities, used to pick a spec variant. */
   capabilities?: () => Iterable<string>;

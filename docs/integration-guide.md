@@ -140,6 +140,14 @@ export default {
 FFFLEET_EXECUTORS=./my-job.js npx fffleet-worker
 ```
 
+Add `isolate: true` to the default export to run every job in a child process, so a crash, a memory blow-up or a hang fails only that job (`EXECUTOR_CRASHED`, `EXECUTOR_OUT_OF_MEMORY`, `TIMEOUT`). `memoryMb` (default 512) limits the child's V8 heap and `timeoutMs` is the default time limit when the spec has none:
+
+```js
+export default { type: 'transcribe', isolate: true, memoryMb: 1024, timeoutMs: 600_000, run: async (spec, rt) => { /* ... */ } };
+```
+
+See *Isolated executors* in `security.md` for what isolation does and does not cover.
+
 ```js
 await fleet.submit({ kind: 'batch', type: 'transcribe', transcribe: { url: '...' } });   // routed to workers claiming type:transcribe
 ```
