@@ -12,6 +12,14 @@ after(() => tmp.cleanup());
 const fixture = name => pathToFileURL(fileURLToPath(new URL(`./fixtures/isolate/${name}.js`, import.meta.url))).href;
 // True while the process runs; a zombie (exited, not yet reaped) counts as gone.
 const alive = pid => {
+  if (process.platform === 'win32') {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
   try {
     return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
   } catch {
