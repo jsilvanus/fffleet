@@ -44,6 +44,15 @@ The Docker image is Debian's ffmpeg build, with x264, x265, vpx, aom, lame, opus
 
 `FFFLEET_EXECUTORS=fffleet-worker/executors/download` (or the `fffleet-worker-ytdlp` image, which has it and yt-dlp) adds job type `download`; the worker then claims `type:download`. `YTDLP_PATH` overrides the yt-dlp binary.
 
+### Images: lean and media
+
+Both images come from `docker/worker.Dockerfile`, one file with two build targets:
+
+- **`fffleet-worker`** (`--target lean`, the default): Node.js and ffmpeg. Burst workers use this one. It starts faster and has no sharp or poppler.
+- **`fffleet-worker-media`** (`--target media`): the same plus `fffleet-executors` (`FFFLEET_EXECUTORS=fffleet-executors`), with sharp and `poppler-utils`. Its `image` and `pdf` jobs run isolated, one child process per job, so a crash fails only that job. It is the always-on pool for image work: give it `min: 1`, its own class and the `type:image` capability. Interactive requests must not depend on a burst boot.
+
+Both are published to ghcr.io with the same version tag on each release.
+
 ```js
 { type: 'download',
   download: { url: 'https://…', format: 'bv*+ba/b', extraArgs: ['--limit-rate', '5M'] },  // url must be http(s)
