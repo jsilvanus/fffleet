@@ -2,7 +2,7 @@
 FROM node:22-bookworm-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-dejavu-core ca-certificates \
+ && apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-dejavu-core ca-certificates openssh-client \
  && rm -rf /var/lib/apt/lists/* \
  && ffmpeg -hide_banner -filters | grep -qE '^ \S{3} ass ' \
  && ffmpeg -hide_banner -filters | grep -qE '^ \S{3} drawtext ' \

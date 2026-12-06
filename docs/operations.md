@@ -105,6 +105,23 @@ To rotate the **enrolment token** (new enrolments only; existing workers keep wo
 
 The orchestrator logs one line per join, loss, dispatch failure and restore, so start with its output.
 
+## Autoscaled tunnel workers (`tunnel: true` on a pool)
+
+A pool that cannot be reached over the Hetzner private network (or any pool whose instances sit behind NAT) can start its workers as tunnel workers. Add `tunnel: true` to the pool and set `FFFLEET_TUNNEL_HOST` (plus `FFFLEET_TUNNEL_HOST_KEYS_FILE` in production) on the orchestrator. Pools without it are unchanged.
+
+- The instance receives its **join secret** (`FFFLEET_ENROLL_JOIN`), derived from the orchestrator's join key and the worker id, and `FFFLEET_TUNNEL=auto`. It enrols with that secret, so no enrol token and no private key enter cloud-init or the provider's user data. The worker keeps its key and secret in `FFFLEET_STATE_DIR` (default `/var/lib/fffleet` in the image).
+- The join secret enrols only while its instance is alive, and only for tunnel pools. After a restart the worker still has its saved secret, so it does not need the join secret again.
+- When the autoscaler removes the instance, its enrolment is **revoked** at once: its key stops working and the reaper ends any live session. The port stays reserved for 10 minutes and is then released, so autoscaled churn does not use up `FFFLEET_TUNNEL_PORTS`.
+- Workers need `ssh` and `ssh-keygen` (the worker image installs `openssh-client`).
+
+```yaml
+pools:
+  - name: burst
+    provider: hetzner
+    tunnel: true
+    max: 2
+```
+
 ## Worker tunnels from the command line
 
 For workers behind NAT (see the tunnel settings in the orchestrator README). Run these where the orchestrator is reachable, with an admin credential in the environment (`FFFLEET_ADMIN_TOKEN`, or `FFFLEET_ADMIN_CLIENT_ID` and `FFFLEET_ADMIN_CLIENT_SECRET`):

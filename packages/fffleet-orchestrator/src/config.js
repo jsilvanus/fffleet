@@ -10,7 +10,7 @@ const DEFAULT_WORKER_IMAGE = 'ghcr.io/jsilvanus/fffleet-worker:latest';
 
 const TOP_KEYS = ['publicUrl', 'autoscale', 'pools', 'placement'];
 const AUTOSCALE_KEYS = ['id', 'interval', 'scaleUpAfter', 'idleAfter', 'bootTimeout', 'maxWorkers', 'joinSecret'];
-const POOL_KEYS = ['name', 'provider', 'min', 'max', 'kinds', 'slots', 'slotsHint', 'capabilities', 'env', 'maxConcurrentCreates', 'idleAfter', 'process', 'docker', 'hetzner'];
+const POOL_KEYS = ['name', 'provider', 'min', 'max', 'kinds', 'slots', 'slotsHint', 'capabilities', 'env', 'maxConcurrentCreates', 'idleAfter', 'tunnel', 'process', 'docker', 'hetzner'];
 const PROVIDER_KEYS = {
   process: ['command', 'cwd'],
   docker: ['image', 'network', 'socket', 'port', 'cpus', 'memory', 'pull'],
@@ -113,6 +113,8 @@ export function normalizeConfig(raw, env = process.env) {
     }
     if (p.provider === 'docker' && !provider.network) throw new Error(`${where}.docker.network is required (the Docker network the orchestrator and the workers share)`);
 
+    if (p.tunnel !== undefined && typeof p.tunnel !== 'boolean') throw new Error(`${where}.tunnel must be true or false`);
+    if (p.tunnel === true && p.provider === 'process') throw new Error(`${where}.tunnel needs a provider whose workers can be told their own address (docker or hetzner)`);
     const capabilities = (p.capabilities ?? []).map(String);
     const poolEnv = Object.fromEntries(Object.entries(p.env ?? {}).map(([k, v]) => [k, String(v)]));
     if (poolEnv.AWS_ACCESS_KEY_ID && poolEnv.AWS_SECRET_ACCESS_KEY && !capabilities.includes('scheme:s3')) capabilities.push('scheme:s3');
@@ -131,6 +133,8 @@ export function normalizeConfig(raw, env = process.env) {
       env: poolEnv,
       maxConcurrentCreates: Number(p.maxConcurrentCreates ?? 2),
       idleAfter: p.idleAfter === undefined ? null : parseDuration(p.idleAfter, `${where}.idleAfter`),
+      // Workers of this pool enrol with their join secret and hold an ssh tunnel open (see docs/operations.md).
+      tunnel: p.tunnel === true,
       options: { workerImage: DEFAULT_WORKER_IMAGE, ...provider },
     };
   });

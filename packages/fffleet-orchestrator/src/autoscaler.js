@@ -32,6 +32,13 @@ export function createAutoscaler({ config, providers, view, joinKey = randomByte
   let stopped = false;
 
   const joinSecret = workerId => createHmac('sha256', joinKey).update(`fffleet-worker:${workerId}`).digest('base64url');
+  const acceptsJoin = (workerId, secret) => {
+    const inst = typeof workerId === 'string' ? instances.get(workerId) : null;
+    if (!inst || inst.state === 'removing' || typeof secret !== 'string') return false;
+    const want = Buffer.from(joinSecret(workerId));
+    const got = Buffer.from(secret);
+    return got.length === want.length && timingSafeEqual(got, want);
+  };
   const labels = (pool, workerId) => ({ 'fffleet.orchestrator': autoscale.id, 'fffleet.pool': pool.name, 'fffleet.worker': workerId });
 
   const alive = pool => [...instances.values()].filter(i => i.pool === pool.name && i.state !== 'removing');
@@ -64,9 +71,12 @@ export function createAutoscaler({ config, providers, view, joinKey = randomByte
 
   async function create(pool) {
     const workerId = `${pool.name}-${randomUUID().slice(0, 6)}`;
-    const inst = { id: workerId, pool: pool.name, provider: providers[pool.name], providerId: null, state: 'creating', createdAt: now(), idleSince: null };
+    const inst = { id: workerId, pool: pool.name, provider: providers[pool.name], providerId: null, state: 'creating', createdAt: now(), idleSince: null, tunnel: pool.tunnel === true };
     instances.set(workerId, inst);
     const secret = joinSecret(workerId);
+    // A tunnel worker enrols with the join secret itself (no key or enrol token in the instance's config): it makes
+    // its own ssh key and the orchestrator revokes the enrolment when the instance is removed.
+    const tunnelEnv = pool.tunnel ? { FFFLEET_TUNNEL: 'auto', FFFLEET_ENROLL_JOIN: secret, FFFLEET_STATE_DIR: '/var/lib/fffleet' } : {};
     const env = {
       FFFLEET_WORKER_ID: workerId,
       FFFLEET_ORCHESTRATOR_URL: view.publicUrl(),
@@ -75,6 +85,7 @@ export function createAutoscaler({ config, providers, view, joinKey = randomByte
       FFFLEET_SLOTS: pool.slots,
       FFFLEET_KINDS: pool.kinds.join(','),
       ...(pool.capabilities.some(c => !c.endsWith('*')) ? { FFFLEET_CAPABILITIES: pool.capabilities.filter(c => !c.endsWith('*')).join(',') } : {}),
+      ...tunnelEnv,
       ...pool.env,
     };
     try {
@@ -99,6 +110,8 @@ export function createAutoscaler({ config, providers, view, joinKey = randomByte
       inst.destroyReason = reason;
     }
     view.forget(inst.id);
+    // Revoke before the server goes, so the tunnel key stops working and any live session is ended by the reaper.
+    if (inst.tunnel) view.revokeTunnel?.(inst.id);
     try {
       if (inst.providerId !== null) await inst.provider.destroy(inst.providerId);
       instances.delete(inst.id);
@@ -255,7 +268,7 @@ export function createAutoscaler({ config, providers, view, joinKey = randomByte
         for (const f of found) {
           if (instances.has(f.workerId)) continue;
           // A pool's workers belong to that pool even if the listing came from a shared provider.
-          instances.set(f.workerId, { id: f.workerId, pool: f.pool, provider, providerId: f.providerId, state: 'booting', createdAt: f.createdAt ?? now(), idleSince: null, adopted: true });
+          instances.set(f.workerId, { id: f.workerId, pool: f.pool, provider, providerId: f.providerId, state: 'booting', createdAt: f.createdAt ?? now(), idleSince: null, adopted: true, tunnel: pools.get(f.pool)?.tunnel === true });
           log(`autoscaler: found worker ${f.workerId} from before the restart in pool ${f.pool}`);
         }
       }
@@ -275,12 +288,16 @@ export function createAutoscaler({ config, providers, view, joinKey = randomByte
     },
 
     /** Whether `secret` is the join secret of an instance this orchestrator started. */
-    acceptsJoin(workerId, secret) {
-      const inst = typeof workerId === 'string' ? instances.get(workerId) : null;
-      if (!inst || inst.state === 'removing' || typeof secret !== 'string') return false;
-      const want = Buffer.from(joinSecret(workerId));
-      const got = Buffer.from(secret);
-      return got.length === want.length && timingSafeEqual(got, want);
+    acceptsJoin,
+
+    /** Whether `secret` is the join secret of a live instance of a tunnel pool: enough to enrol that instance. */
+    acceptsTunnelJoin(workerId, secret) {
+      return instances.get(workerId)?.tunnel === true && acceptsJoin(workerId, secret);
+    },
+
+    /** Whether any pool starts workers that hold a tunnel. */
+    hasTunnelPools() {
+      return [...pools.values()].some(p => p.tunnel);
     },
 
     /** A process provider tells us its worker exited. */

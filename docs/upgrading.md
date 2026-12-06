@@ -5,7 +5,7 @@ The three packages (`fffleet`, `fffleet-worker`, `fffleet-orchestrator`) share o
 ## Next release: worker tunnels
 
 - **Nothing changes for existing workers or apps.** Workers on a private network keep working as before, with `FFFLEET_ADVERTISE_URL` and the worker token.
-- New: tunnel workers (`FFFLEET_TUNNEL=auto`, `FFFLEET_ENROLL_TOKEN`, `FFFLEET_STATE_DIR`) and the `tunnel` scope, once the tunnel phases are released. The enrolments are stored in the orchestrator's state file, so keep `FFFLEET_STATE_FILE` set if you use tunnels.
+- New: tunnel workers (`FFFLEET_TUNNEL=auto`, `FFFLEET_ENROLL_TOKEN`, `FFFLEET_STATE_DIR`) and the `tunnel` scope, once the tunnel phases are released. Autoscaled pools can use `tunnel: true`; the worker image now includes `openssh-client`. The enrolments are stored in the orchestrator's state file, so keep `FFFLEET_STATE_FILE` set if you use tunnels.
 - New on the sshd host: the kit in [`deploy/tunnel/`](../deploy/tunnel/README.md). It is not a package and needs no upgrade with fffleet, but re-read its README when the orchestrator's tunnel endpoints change.
 
 ## 1.x to 2.0
