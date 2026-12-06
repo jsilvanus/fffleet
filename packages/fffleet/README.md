@@ -5,6 +5,9 @@ Run ffmpeg jobs on this machine, on an [fffleet worker](https://www.npmjs.com/pa
 ```js
 import { createFleet } from 'fffleet';
 
+// `url` may be a list, primary first: a job goes to the first orchestrator that answers.
+// A job already submitted stays where it is; a retry after an ambiguous timeout may reach another orchestrator (the id is fixed, but the two do not share state).
+
 const fleet = createFleet({
   url: process.env.FFFLEET_URL,     // omit to always run locally
   token: process.env.FFFLEET_TOKEN, // or log in as an app: clientId + clientSecret (refreshed automatically)

@@ -344,8 +344,11 @@ export class JobHandle extends EventEmitter {
 }
 
 export interface FleetOptions {
-  /** A worker or an orchestrator. Without it every job runs on this machine. */
-  url?: string;
+  /**
+   * A worker or an orchestrator, or an ordered list (primary first). A job goes to the first that answers;
+   * a job already submitted stays where it is. Without it every job runs on this machine.
+   */
+  url?: string | string[];
   /** A static bearer token. */
   token?: string;
   /** With `clientSecret`: log in at the orchestrator (POST /v1/auth/token) and refresh the token before it expires. */

@@ -6,6 +6,7 @@ import { createWorker } from '../src/worker.js';
 
 const env = process.env;
 const list = v => (v ? v.split(',').map(s => s.trim()).filter(Boolean) : []);
+const orchestratorUrls = list(env.FFFLEET_ORCHESTRATOR_URL).map(u => u.replace(/\/+$/, ''));
 
 // Extra job types: FFFLEET_EXECUTORS lists modules (package names or paths) that default-export
 // { type, run(spec, runtime) } or an array of them. Workers with them claim type:<type>.
@@ -68,12 +69,15 @@ const worker = createWorker({
   ffmpegPath: env.FFMPEG_PATH || 'ffmpeg',
   // An orchestrator's /v1/auth/keys: apps and Prometheus can then use the tokens it issued on this worker too.
   // Only when a static token is set; a worker with no token stays open, as before.
-  keysUrl: env.FFFLEET_KEYS_URL || ((env.FFFLEET_TOKEN || env.FFFLEET_WORKER_TOKEN) && env.FFFLEET_ORCHESTRATOR_URL ? `${env.FFFLEET_ORCHESTRATOR_URL.replace(/\/+$/, '')}/v1/auth/keys` : null),
+  keysUrl: env.FFFLEET_KEYS_URL || ((env.FFFLEET_TOKEN || env.FFFLEET_WORKER_TOKEN) && orchestratorUrls.length ? `${orchestratorUrls[0]}/v1/auth/keys` : null),
   workRoot: env.FFFLEET_WORK_DIR || undefined,
   extraCapabilities: list(env.FFFLEET_CAPABILITIES),
   probe: list(env.FFFLEET_PROBE),
   probeIntervalMs: Number(env.FFFLEET_PROBE_INTERVAL_MS ?? 30000),
-  orchestratorUrl: env.FFFLEET_ORCHESTRATOR_URL || null,
+  // FFFLEET_ORCHESTRATOR_URL may list several, primary first; the worker fails over to the next after missed heartbeats.
+  orchestratorUrl: orchestratorUrls.length ? orchestratorUrls : null,
+  failoverAfterBeats: Number(env.FFFLEET_FAILOVER_AFTER ?? 3),
+  returnAfterMs: Number(env.FFFLEET_RETURN_AFTER_MS ?? 60000),
   // Worker tunnel for a worker behind NAT: enrols with FFFLEET_ENROLL_TOKEN (or FFFLEET_ENROLL_JOIN), keeps its key and secret in FFFLEET_STATE_DIR.
   tunnel: tunnelFromEnv(env),
   orchestratorToken: registerLogin ?? (env.FFFLEET_WORKER_TOKEN || null),
