@@ -20,11 +20,45 @@ const BIND_PATTERN = /^(?!-)[A-Za-z0-9.:-]{1,253}$/;
 const KEY_LINE = /^ssh-ed25519 [A-Za-z0-9+/=]{1,200}$/;
 const HOST_KEY_LINE = /^ssh-[a-z0-9@.-]+ [A-Za-z0-9+/=]+$/;
 const ROTATE_RETRY_MS = 60_000;
+/** The longest delay setTimeout honours: a longer one fires at once (Node warns and uses 1 ms). */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const DEFAULT_BACKOFF = { baseMs: 1000, maxMs: 60_000, stableMs: 30_000 };
 
 const fail = message => {
   throw new Error(`tunnel: ${message}`);
 };
+
+const IPV4_PRIVATE = [/^127\./, /^10\./, /^192\.168\./, /^172\.(1[6-9]|2\d|3[01])\./, /^169\.254\./];
+
+/**
+ * Whether a URL host is loopback or a private (RFC 1918, link-local, unique-local) IP address. A host name other than
+ * localhost counts as not private: it is not looked up here.
+ * @param {string} hostname  As URL.hostname gives it (IPv6 in brackets).
+ */
+export function isPrivateHost(hostname) {
+  const h = String(hostname).replace(/^\[(.*)\]$/, '$1').toLowerCase();
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  if (h.includes(':')) return h === '::1' || /^f[cd]/.test(h) || h.startsWith('fe80:');
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(h)) return false;
+  return IPV4_PRIVATE.some(re => re.test(h));
+}
+
+/**
+ * A warning when the orchestrator URL is plain http to a host that is not loopback or private: the enrolment token and
+ * the pinned ssh host keys would travel unencrypted. Null when there is nothing to say.
+ * @param {string} orchestratorUrl
+ * @returns {string | null}
+ */
+export function plaintextWarning(orchestratorUrl) {
+  let u;
+  try {
+    u = new URL(orchestratorUrl);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' || isPrivateHost(u.hostname)) return null;
+  return `orchestrator URL ${u.origin} is plain http to a host that is not loopback or private: the enrolment token and the pinned ssh host keys travel unencrypted; use https`;
+}
 
 const port = (value, what) => {
   if (!Number.isInteger(value) || value < 1 || value > 65535) fail(`bad ${what}`);
@@ -158,6 +192,7 @@ export function createTunnelClient({
   let rotateTimer = null;
   let rotating = null;
   let backoffMs = backoff.baseMs;
+  let plaintextWarned = false;
 
   function loadState() {
     if (!existsSync(paths.state)) return null;
@@ -237,7 +272,9 @@ export function createTunnelClient({
     clearTimeout(rotateTimer);
     if (stopped) return;
     const at = state.issuedAt + (state.tunnel.keyExpiresAt - state.issuedAt) / 2;
-    rotateTimer = setTimeout(runRotation, Math.max(0, at - now()));
+    const wait = Math.max(0, at - now());
+    // A long key lifetime can be past what a timer holds. The timer then only reschedules, and rotation waits for the real time.
+    rotateTimer = setTimeout(() => (wait > MAX_TIMER_MS ? scheduleRotation() : runRotation()), Math.min(wait, MAX_TIMER_MS));
     rotateTimer.unref?.();
   }
 
@@ -325,6 +362,11 @@ export function createTunnelClient({
   return {
     /** Loads the saved enrolment, or enrols with the enrol token. Call before the worker starts listening. */
     async ensureEnrolled() {
+      if (!plaintextWarned) {
+        plaintextWarned = true;
+        const warning = plaintextWarning(base);
+        if (warning) log(warning);
+      }
       state = loadState();
       if (!state) {
         await enrol();
