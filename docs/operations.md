@@ -52,6 +52,43 @@ Without a state file the orchestrator forgets all of them; workers keep running 
 
 **Upgrading.** The three packages are one version. Upgrade workers and orchestrator together (the contract is versioned, `v1`, and does not change inside a major version), apps whenever. See [upgrading.md](upgrading.md) for what changed between versions. A state file written by a newer version is refused rather than misread.
 
+## Tunnel workers (a worker the orchestrator cannot call)
+
+Use a tunnel for a worker the orchestrator cannot reach directly: a machine behind NAT on a LAN, or a GPU host at someone's desk. Workers on a private network do not need one; give them `FFFLEET_ADVERTISE_URL` as above.
+
+> **Status: design and kit.** The server-side kit is in [`deploy/tunnel/`](../deploy/tunnel/README.md): the sshd drop-in, the key helper, the revocation reaper and a check script. It has not been run on a real host yet. The enrolment endpoints and the worker's tunnel client are built in the tunnel phases; this section describes the intended operation, and the parts that are not yet in the release are marked.
+
+How it works, in brief: each worker holds its own ed25519 key and a per-worker secret. It enrols once with a shared enrolment token and gets a port from `FFFLEET_TUNNEL_PORTS` (default `7100-7199`). It then keeps an `ssh -R` forward open to the sshd host, and the orchestrator dispatches to that port. Full threat notes are in [security.md](security.md#tunnel-workers).
+
+### Setting one up
+
+1. **sshd host.** Follow [`deploy/tunnel/README.md`](../deploy/tunnel/README.md): create the `fftunnel` and `fffleet-keys` accounts, install the helper and reaper, write `/etc/fffleet/tunnel.env` with a token that has the `tunnel` scope only, install the sshd drop-in and run `sshd -t` before reloading.
+2. **Orchestrator.** Set `FFFLEET_TUNNEL_PORTS` if the default range is taken, and `FFFLEET_TUNNEL_BIND` to the address the sshd host listens on for forwards (loopback by default). Keep the enrolment token out of apps.
+3. **Worker.** Set `FFFLEET_ORCHESTRATOR_URL`, `FFFLEET_ENROLL_TOKEN`, `FFFLEET_TUNNEL=auto` and `FFFLEET_STATE_DIR` (0700; it holds the key and the secret). Do not set `FFFLEET_ADVERTISE_URL`: the orchestrator uses the address it stored at enrolment. Start the worker; it enrols on first start.
+4. **Check.** `deploy/tunnel/test-tunnel.sh <sshd-host> <port> <key>` from a machine with the worker's key, then `ss -tlnp` on the sshd host. Run one small job with `requires` set to a capability only the tunnel worker has.
+
+### Rotating keys
+
+A worker rotates its key at half the key lifetime (`FFFLEET_TUNNEL_KEY_TTL`, default 7 days). Rotation is automatic and needs nothing from you. The old key keeps working for 5 minutes so the switch does not drop a job. To replace a key you do not trust, revoke the worker and enrol it again with the enrolment token.
+
+To rotate the **enrolment token** (new enrolments only; existing workers keep working), set a new `FFFLEET_ENROLL_TOKEN` on the orchestrator and restart it, and update it on the workers you enrol next.
+
+### Revoking a worker
+
+`POST /v1/tunnels/<id>/revoke` with an `admin` token (the `fffleet-orchestrator tunnels revoke <id>` command lands in phase P5). The enrolment is revoked, its keys stop being issued, its worker is dropped (its jobs fail with `WORKER_LOST`), and the reaper ends the live forward within about 10 seconds. The worker gets 401 or 403 on registration and must be enrolled again with the enrolment token. Revocation does not touch other workers' keys or ports.
+
+### Recovery
+
+- **Worker offline, key expired.** Rotation does not need the SSH key: the worker authenticates to the orchestrator with its per-worker secret, so it recovers on its own once it can reach the orchestrator.
+- **Orchestrator restarted.** Enrolments are in the state file (`FFFLEET_STATE_FILE`); without it, every tunnel worker must enrol again.
+- **sshd host reinstalled.** Reinstall the kit and `/etc/fffleet/tunnel.env`; no worker needs changing if the orchestrator's address is the same.
+- **Port collision.** The orchestrator allocates ports from its range and never reuses a port for a live enrolment. If another service holds a port in the range, move the range with `FFFLEET_TUNNEL_PORTS`; workers pick up the new port on their next enrolment or rotation.
+
+### Limits
+
+- A tunnel worker is reachable only through the sshd host, so the orchestrator must run where its tunnel listeners are reachable (see `FFFLEET_TUNNEL_BIND`). Until metrics are proxied, Prometheus must also run on that host or reach the worker's metrics through the orchestrator.
+- Jobs on a tunnel worker are only as trusted as that worker. Use `placement` or `requires` so that jobs from untrusted apps stay on machines you control.
+
 ## When something is wrong
 
 | You see | Usually |

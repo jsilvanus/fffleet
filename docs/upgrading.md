@@ -2,6 +2,12 @@
 
 The three packages (`fffleet`, `fffleet-worker`, `fffleet-orchestrator`) share one version. The job contract is `v1` throughout; a change to it would be a new contract version, not a new package version.
 
+## Next release: worker tunnels
+
+- **Nothing changes for existing workers or apps.** Workers on a private network keep working as before, with `FFFLEET_ADVERTISE_URL` and the worker token.
+- New: tunnel workers (`FFFLEET_TUNNEL=auto`, `FFFLEET_ENROLL_TOKEN`, `FFFLEET_STATE_DIR`) and the `tunnel` scope, once the tunnel phases are released. The enrolments are stored in the orchestrator's state file, so keep `FFFLEET_STATE_FILE` set if you use tunnels.
+- New on the sshd host: the kit in [`deploy/tunnel/`](../deploy/tunnel/README.md). It is not a package and needs no upgrade with fffleet, but re-read its README when the orchestrator's tunnel endpoints change.
+
 ## 1.x to 2.0
 
 **Nothing that worked on 1.x stops working on 2.0.** The jump to 2.0 came from the release tooling, not from a breaking change: the optional `fffleet-worker` peer dependency of the orchestrator made Changesets raise a minor release to a major one. That peer dependency is gone from 2.1 on, so later minor releases stay minor.
