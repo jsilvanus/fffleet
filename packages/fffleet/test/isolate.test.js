@@ -2,14 +2,14 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JobManager } from '../src/index.js';
 import { collect, fakeSpec, tempDir, until } from './helpers.js';
 
 const tmp = await tempDir();
 after(() => tmp.cleanup());
 
-const fixture = name => pathToFileURL(new URL(`./fixtures/isolate/${name}.js`, import.meta.url).pathname).href;
+const fixture = name => pathToFileURL(fileURLToPath(new URL(`./fixtures/isolate/${name}.js`, import.meta.url))).href;
 // True while the process runs; a zombie (exited, not yet reaped) counts as gone.
 const alive = pid => {
   try {
