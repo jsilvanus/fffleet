@@ -1,6 +1,8 @@
 // The fffleet orchestrator dashboard. Logs in with a client (client credentials), then polls the
 // job API once a second. The token lives in sessionStorage: it ends with the tab and the log-out button.
 
+import { describeTunnel } from './tunnel-model.js';
+
 const POLL_MS = 1000;
 const KEY = 'fffleet-ui-token';
 const $ = id => document.getElementById(id);
@@ -143,6 +145,49 @@ function render(workers, jobs) {
   $('updated').textContent = new Date().toLocaleTimeString();
 }
 
+/** The tunnel enrolments, or an error. Kept apart from the dashboard data so a 403 here does not hide the rest. */
+async function fetchTunnels() {
+  try {
+    const body = await get('/v1/tunnels');
+    if (body === null) return { unauthorised: true };
+    return { tunnels: body.tunnels ?? [] };
+  } catch (err) {
+    return { error: err.status === 403
+      ? 'This client may not manage worker tunnels. Log in with a client that has the admin scope.'
+      : `Could not load worker tunnels (${err.message}).` };
+  }
+}
+
+/** Two clicks to revoke: the first turns the button into a confirmation, so a stray click does nothing. */
+const pendingRevoke = new Set();
+
+function tunnelRow(t) {
+  const d = describeTunnel(t);
+  const actions = document.createElement('td');
+  if (d.revocable) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'danger';
+    button.dataset.id = d.id;
+    button.textContent = pendingRevoke.has(d.id) ? 'Confirm revoke' : 'Revoke';
+    actions.append(button);
+  }
+  return row(cell(d.id), cell(d.port), cell(d.status, `status-${d.status}`), cell(d.keyExpires), cell(d.fingerprint), actions);
+}
+
+function renderTunnels(result) {
+  $('tunnels-notice').hidden = !result.error;
+  $('tunnels-notice').textContent = result.error ?? '';
+  if (result.error) {
+    $('tunnels').replaceChildren();
+    $('tunnels-empty').hidden = true;
+    return;
+  }
+  const rows = result.tunnels.map(tunnelRow);
+  $('tunnels').replaceChildren(...rows);
+  $('tunnels-empty').hidden = rows.length > 0;
+}
+
 async function poll() {
   try {
     const [workersBody, jobsBody] = await Promise.all([get('/v1/workers'), get('/v1/jobs')]);
@@ -155,8 +200,41 @@ async function poll() {
       ? 'This client may not read the worker list. Log in with a client that has the admin scope.'
       : `Could not reach the orchestrator (${err.message}). Retrying.`;
   }
+  const tunnels = await fetchTunnels();
+  if (tunnels.unauthorised) return logout('Your session ended. Log in again.');
+  renderTunnels(tunnels);
   timer = setTimeout(poll, POLL_MS);
 }
+
+/** POST the revoke for one enrolment. The orchestrator also drops the worker from the pool. */
+async function revokeTunnel(id) {
+  const res = await fetch(`/v1/tunnels/${encodeURIComponent(id)}/revoke`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401) return logout('Your session ended. Log in again.');
+  pendingRevoke.delete(id);
+  if (!res.ok) {
+    $('tunnels-notice').hidden = false;
+    $('tunnels-notice').textContent = `Could not revoke ${id} (HTTP ${res.status}).`;
+    return;
+  }
+  // poll() schedules the next tick itself; clear the pending one so the page never runs two polling loops.
+  clearTimeout(timer);
+  await poll();
+}
+
+$('tunnels').addEventListener('click', event => {
+  const button = event.target.closest('button[data-id]');
+  if (!button) return;
+  const id = button.dataset.id;
+  if (pendingRevoke.has(id)) {
+    revokeTunnel(id);
+  } else {
+    pendingRevoke.add(id);
+    button.textContent = 'Confirm revoke';
+  }
+});
 
 $('login-form').addEventListener('submit', async event => {
   event.preventDefault();

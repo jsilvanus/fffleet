@@ -48,6 +48,15 @@
       </table>
       <p class="muted" id="empty" hidden>No jobs are running.</p>
       <p class="muted">Updated <span id="updated">–</span>, every second.</p>
+
+      <h2>Worker tunnels</h2>
+      <p id="tunnels-notice" class="notice" hidden></p>
+      <table>
+        <thead><tr><th>Worker</th><th>Port</th><th>Status</th><th>Key expires</th><th>Fingerprint</th><th></th></tr></thead>
+        <tbody id="tunnels"></tbody>
+      </table>
+      <p class="muted" id="tunnels-empty" hidden>No tunnel workers are enrolled.</p>
+      <p class="muted">Revoking drops the worker and ends its tunnel. A revoked worker must be enrolled again with the enrol token.</p>
     </section>
   </main>
 
