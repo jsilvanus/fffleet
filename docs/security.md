@@ -60,6 +60,21 @@ An app with the `jobs` scope can list, read, follow, cancel, write to and read f
 
 Tokens and client secrets travel in HTTP headers/bodies. fffleet serves plain HTTP: terminate TLS in front of the orchestrator (Caddy, nginx, Traefik) whenever the path between apps and orchestrator is not a network you fully control. Keep orchestrator-to-worker traffic on a private network (it carries the worker token and job specs). Ordinary reverse proxies work; disable response buffering for `/v1/jobs/:id/events` and `/stdout` (the servers send `x-accel-buffering: no`).
 
+## Tunnel workers
+
+A tunnel worker reaches the orchestrator through an `ssh -R` forward to an sshd host. The design is in [operations.md](operations.md#tunnel-workers-a-worker-the-orchestrator-cannot-call) and the sshd side in [`deploy/tunnel/`](../deploy/tunnel/README.md).
+
+- **Three separate secrets, never reused.** The shared **enrolment token** can only enrol a new worker id. Each worker has its own **per-worker secret** (stored 0600 on the worker, only a hash on the orchestrator), which can register, heartbeat and rotate its own key and nothing else. The **worker token** keeps its existing meaning. A leaked enrolment token does not grant job or admin access; a leaked worker secret does not grant other workers' ports.
+- **The orchestrator decides the address.** For a tunnel worker, the orchestrator uses the address it stored at enrolment and ignores the `url` in a later registration, so a worker cannot redirect dispatches to another host.
+- **A tunnel key can open one port and nothing else.** The key line sent by the sshd helper is `restrict,port-forwarding,permitlisten="<bind>:<port>",command="/bin/false"`. It allows one remote listener, no local forwards, no pty, no agent, no X11 and no user rc. The helper prints a key only when its output has exactly that shape, and prints nothing on any error, so a broken or hostile response fails closed.
+- **The sshd account is locked down.** The `fftunnel` account has a nologin shell, and its `Match` block sets `AllowTcpForwarding remote`, `PermitTTY no`, `AuthorizedKeysFile none` and `MaxSessions 1`. Keys come only from the helper. The helper runs as a separate unprivileged account and talks to the orchestrator with a `tunnel`-scope token from a root-owned file.
+- **Revocation has two steps.** The orchestrator stops issuing the key at once, and the reaper ends the live session within about 10 seconds. The reaper signals only sshd sessions of the tunnel account.
+- **Keys expire.** Keys have a lifetime (`FFFLEET_TUNNEL_KEY_TTL`, default 7 days) and are rotated at half of it. A key that is not rotated stops working on its own.
+- **A compromised worker can still run jobs** for whoever sends them to it. The existing trust model applies: use `placement` and `requires` so untrusted jobs do not land on LAN workers.
+- **Scope of the sshd host.** The sshd host holds no job data and no keys except its tunnel token. Do not give it database access or the orchestrator's signing key.
+
+The sshd host's token, the enrolment token and the worker secrets are secrets: rotate them when someone leaves or a machine is lost, and never reuse job or worker tokens for them.
+
 ## Data at rest
 
 - Job specs and results are stored in the orchestrator's SQLite file (`FFFLEET_STATE_FILE`) and returned in snapshots: input/output URIs, arguments, labels, ffmpeg stderr tails. **Do not put long-lived credentials in URIs or arguments**; use presigned URLs with short expiry or worker-held S3 credentials.

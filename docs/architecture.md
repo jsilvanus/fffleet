@@ -86,6 +86,18 @@ Providers implement `list / create / destroy`: `process` (child processes, loopb
 
 New workers get their own **join secret**: an HMAC of the worker id under a key only the orchestrator holds (`autoscale.joinSecret`, or the signing key file). It lets that worker register under its own id and be called back; it is not the shared worker token, and nothing needs storing to recognise it again after a restart.
 
+### Tunnel workers
+
+A worker that the orchestrator cannot call directly (a LAN machine behind NAT) opens an `ssh -R` forward to an sshd host, and the orchestrator dispatches to the forwarded port on that host. The worker holds its own ed25519 key and per-worker secret, enrolled once with a shared enrolment token. sshd asks a small helper, which asks the orchestrator, which keys are valid, so keys can expire or be revoked without editing files on the sshd host. Full details: [operations.md](operations.md#tunnel-workers-a-worker-the-orchestrator-cannot-call), [security.md](security.md#tunnel-workers).
+
+```
+LAN worker ──ssh -R 7101──▶ sshd host ◀──forward──── orchestrator
+(per-worker key)            (fftunnel: 1 port per key;   (dispatch to 127.0.0.1:7101)
+                             keys from helper)
+```
+
+Workers with a private-network address need no tunnel. Burst workers on Hetzner use the private network directly.
+
 ## Authentication model
 
 Three kinds of caller, each with its own credential:
@@ -102,7 +114,7 @@ fffleet stores no media. Endpoints are URIs: `file:` on a shared mount (placed w
 
 ## Observability
 
-Both servers serve `GET /metrics` (Prometheus text). The orchestrator reports the fleet (workers, slots, queue length by class, jobs by owner/class/state, wait and run histograms, dispatch failures, lost workers, autoscaler instances); each worker reports itself (slots, per-job speed and fps, ffmpeg CPU and memory, transfer bytes, host load). Workers are *not* proxied through the orchestrator: `GET /v1/sd/prometheus` lists them as HTTP service-discovery targets, so a dead worker shows as `up == 0`.
+Both servers serve `GET /metrics` (Prometheus text). The orchestrator reports the fleet (workers, slots, queue length by class, jobs by owner/class/state, wait and run histograms, dispatch failures, lost workers, autoscaler instances); each worker reports itself (slots, per-job speed and fps, ffmpeg CPU and memory, transfer bytes, host load). Workers are *not* proxied through the orchestrator: `GET /v1/sd/prometheus` lists them as HTTP service-discovery targets, so a dead worker shows as `up == 0`. The one planned exception is tunnel workers, which are reachable only through the orchestrator's host: their metrics will be proxied at `GET /v1/workers/<id>/metrics` (plan phase P9), and the service-discovery list will point at the orchestrator for them only.
 
 ## Extending
 
