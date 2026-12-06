@@ -9,13 +9,19 @@ const list = v => (v ? v.split(',').map(s => s.trim()).filter(Boolean) : []);
 
 // Extra job types: FFFLEET_EXECUTORS lists modules (package names or paths) that default-export
 // { type, run(spec, runtime) } or an array of them. Workers with them claim type:<type>.
+// An entry with `isolate: true` runs each job in a child process (see fffleet's isolate.js); its module is
+// then imported by URL in that child, so it is recorded as a file URL.
 const executors = {};
 for (const ref of list(env.FFFLEET_EXECUTORS)) {
-  const specifier = ref.startsWith('.') || isAbsolute(ref) ? pathToFileURL(resolve(ref)).href : ref;
+  const isPath = ref.startsWith('.') || isAbsolute(ref);
+  const specifier = isPath ? pathToFileURL(resolve(ref)).href : ref;
+  const moduleUrl = isPath ? specifier : import.meta.resolve(ref);
   const mod = await import(specifier);
   for (const e of [mod.default].flat()) {
     if (!e || typeof e.type !== 'string' || typeof e.run !== 'function') throw new Error(`${ref}: default export must be { type, run } or an array of them`);
-    executors[e.type] = e.run;
+    executors[e.type] = e.isolate === true
+      ? { isolate: true, module: moduleUrl, memoryMb: e.memoryMb, timeoutMs: e.timeoutMs, run: e.run }
+      : e.run;
   }
 }
 
