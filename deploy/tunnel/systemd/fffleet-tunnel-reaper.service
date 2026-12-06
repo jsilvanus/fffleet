@@ -1,0 +1,16 @@
+[Unit]
+Description=fffleet tunnel reaper (ends sessions of revoked worker keys)
+After=network-online.target ssh.service sshd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/fffleet-tunnel-reaper
+Restart=always
+RestartSec=5
+# Runs as root: it has to signal the sshd session processes of the fftunnel account.
+# The orchestrator URL and token come from /etc/fffleet/tunnel.env.
+User=root
+
+[Install]
+WantedBy=multi-user.target

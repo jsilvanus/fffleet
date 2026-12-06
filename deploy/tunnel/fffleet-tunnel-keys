@@ -1,0 +1,59 @@
+#!/bin/sh
+# sshd AuthorizedKeysCommand for the fftunnel account.
+# Usage (from sshd_config): fffleet-tunnel-keys %f   (%f = SHA256 fingerprint of the offered key)
+#
+# Asks the orchestrator which keys are currently valid for this fingerprint and prints
+# them as authorized_keys lines. Fails closed: any error, timeout, bad input or
+# unexpected output prints nothing, so sshd refuses the login.
+#
+# Config: /etc/fffleet/tunnel.env (root:fffleet-keys, mode 0640), containing
+#   FFFLEET_TUNNEL_URL=http://<orchestrator private address>:<port>
+#   FFFLEET_TUNNEL_TOKEN=<tunnel-sshd scope token>
+
+set -u
+PATH="${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
+
+ENV_FILE="${FFFLEET_TUNNEL_ENV:-/etc/fffleet/tunnel.env}"
+
+FP="${1:-}"
+case "$FP" in
+  SHA256:*) ;;
+  *) exit 0 ;;
+esac
+# Fingerprint body only: base64 characters, no spaces, quotes or shell metacharacters.
+case "$FP" in
+  *[!A-Za-z0-9+/=:]*) exit 0 ;;
+esac
+
+[ -r "$ENV_FILE" ] || exit 0
+# shellcheck disable=SC1090
+. "$ENV_FILE" || exit 0
+[ -n "${FFFLEET_TUNNEL_URL:-}" ] && [ -n "${FFFLEET_TUNNEL_TOKEN:-}" ] || exit 0
+case "$FFFLEET_TUNNEL_URL" in
+  http://*|https://*) ;;
+  *) exit 0 ;;
+esac
+
+# The token goes through a curl config on stdin, so it never appears in the process list.
+OUT=$(printf 'header = "Authorization: Bearer %s"\n' "$FFFLEET_TUNNEL_TOKEN" |
+  curl -fsS --max-time 2 -K - -G \
+    --data-urlencode "fp=$FP" \
+    "$FFFLEET_TUNNEL_URL/v1/tunnel/authorized-keys" 2>/dev/null) || exit 0
+
+# Print only lines of exactly the shape the orchestrator issues:
+#   restrict,port-forwarding,permitlisten="<bind>:<port>",command="/bin/false" ssh-ed25519 <base64>
+# Anything else is dropped, so a broken response cannot grant a shell or extra options.
+printf '%s\n' "$OUT" | while IFS= read -r LINE; do
+  case "$LINE" in
+    'restrict,port-forwarding,permitlisten="'*'",command="/bin/false" ssh-ed25519 '*) ;;
+    *) continue ;;
+  esac
+  # Exactly four double quotes (permitlisten and command), no other control characters.
+  QUOTES=$(printf '%s' "$LINE" | tr -cd '"' | wc -c | tr -d ' ')
+  [ "$QUOTES" = 4 ] || continue
+  case "$LINE" in
+    *[![:print:]]*) continue ;;
+  esac
+  printf '%s\n' "$LINE"
+done
+exit 0
