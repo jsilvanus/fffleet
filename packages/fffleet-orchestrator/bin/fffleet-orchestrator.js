@@ -3,6 +3,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { SCOPES, generateSecret, hashSecret } from 'fffleet';
 import { loadConfig, parseDuration } from '../src/config.js';
 import { createOrchestrator } from '../src/orchestrator.js';
+import { runTunnelsCommand } from '../src/tunnel-cli.js';
 
 const env = process.env;
 const log = msg => console.log(`[fffleet-orchestrator] ${msg}`);
@@ -10,6 +11,10 @@ const log = msg => console.log(`[fffleet-orchestrator] ${msg}`);
 if (process.argv[2] === 'add-client') {
   await addClient(process.argv.slice(3));
   process.exit(0);
+}
+
+if (process.argv[2] === 'tunnels') {
+  process.exit(await runTunnelsCommand(process.argv.slice(3)));
 }
 
 let scaling = null;
