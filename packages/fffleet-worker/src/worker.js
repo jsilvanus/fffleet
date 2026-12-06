@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 import { readFileSync } from 'node:fs';
+import { createTunnelClient } from './tunnel.js';
 import { JobManager, detectCapabilities, parseProbes, probeCapabilities } from 'fffleet';
 import {
   Registry, close, createApiHandler, createAuthenticator, createExternalIssuer, createRemoteKeySet, createTokenVerifier,
@@ -35,6 +36,8 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
  * @param {object | null} [opts.s3]                   S3 settings (see s3ConfigFromEnv); adds the scheme:s3 capability.
  * @param {object | null} [opts.oidc]               Tokens from an external OIDC issuer: { issuer, jwksUrl, audience, scopes?, fetch? }. `audience` is this worker's resource identifier; the orchestrator's dispatch token must carry the `dispatch` scope for it.
  * @param {string | { get(): Promise<string> } | null} [opts.orchestratorToken]  Worker token, or a token provider (createTokenProvider) that is asked for a fresh token on every registration and heartbeat.
+ * @param {object | null} [opts.tunnel]             Worker tunnel (tunnel.js): { enrollToken, stateDir, sshBin?, keygenBin?, generateKey?, fetch?, spawn?, backoff?, now? }.
+ *   Needs orchestratorUrl. The worker enrols on start, then accepts its own per-worker secret as its token (the orchestrator calls it with that).
  * @param {(msg: string) => void} [opts.log]
  */
 export function createWorker({
@@ -59,6 +62,7 @@ export function createWorker({
   executors = {},
   s3 = null,
   cache = null,
+  tunnel = null,
   log = () => {},
 } = {}) {
   const manager = new JobManager({ slots, kinds, ffmpegPath, workRoot, workerId: id, capabilities: () => capabilities, progressIntervalMs, executors, s3, cache });
@@ -80,12 +84,17 @@ export function createWorker({
   let heartbeat = null;
   let registered = false;
 
-  const authenticate = createAuthenticator({
-    token,
-    verify: keysUrl ? createTokenVerifier({ getKey: createRemoteKeySet(keysUrl) }) : null,
-    external: oidc ? createExternalIssuer({ issuer: oidc.issuer, jwksUrl: oidc.jwksUrl, audience: oidc.audience, scopes: oidc.scopes, fetch: oidc.fetch }) : null,
-    open: !token && !keysUrl && !oidc,
-  });
+  if (tunnel && !orchestratorUrl) throw new Error('a worker tunnel needs orchestratorUrl');
+  const tunnelClient = tunnel
+    ? createTunnelClient({ id, orchestratorUrl, ...tunnel, localPort: () => Number(new URL(url).port), log })
+    : null;
+  // The static token is the worker's own tunnel secret once enrolled (see start).
+  let staticToken = token;
+  const verifier = keysUrl ? createTokenVerifier({ getKey: createRemoteKeySet(keysUrl) }) : null;
+  const external = oidc ? createExternalIssuer({ issuer: oidc.issuer, jwksUrl: oidc.jwksUrl, audience: oidc.audience, scopes: oidc.scopes, fetch: oidc.fetch }) : null;
+  const makeAuthenticate = () => createAuthenticator({ token: staticToken, verify: verifier, external, open: !staticToken && !keysUrl && !oidc });
+  let authenticateNow = makeAuthenticate();
+  const authenticate = req => authenticateNow(req);
 
   const registry = new Registry();
   processMetrics(registry);
@@ -137,7 +146,9 @@ export function createWorker({
   };
 
   async function register() {
-    const bearer = typeof orchestratorToken === 'object' && orchestratorToken ? await orchestratorToken.get() : orchestratorToken;
+    const bearer = tunnelClient
+      ? tunnelClient.secret
+      : typeof orchestratorToken === 'object' && orchestratorToken ? await orchestratorToken.get() : orchestratorToken;
     const res = await fetch(`${orchestratorUrl.replace(/\/+$/, '')}/v1/workers/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
@@ -173,6 +184,11 @@ export function createWorker({
       const types = Object.keys(manager.executors).filter(t => !builtIn.has(t)).map(t => `type:${t}`);
       const schemes = manager.s3 ? ['scheme:s3'] : [];
       baseCapabilities = [...new Set([...(await detectCapabilities(ffmpegPath)), ...types, ...schemes, ...extraCapabilities])];
+      if (tunnelClient) {
+        await tunnelClient.ensureEnrolled();
+        staticToken = tunnelClient.secret;
+        authenticateNow = makeAuthenticate();
+      }
       await refreshProbes();
       if (probes.length) {
         // The heartbeat carries the capabilities, so a host that becomes (un)reachable is picked up by the orchestrator within a beat.
@@ -180,7 +196,8 @@ export function createWorker({
         probeTimer.unref?.();
       }
       ({ server, url } = await listen(createApiHandler({ backend, authenticate, metrics: () => registry.render() }), { port, host }));
-      if (!token && !keysUrl && !oidc && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
+      if (tunnelClient) await tunnelClient.start();
+      if (!staticToken && !keysUrl && !oidc && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
         log('no FFFLEET_TOKEN or FFFLEET_WORKER_TOKEN: anyone who can reach this port can run ffmpeg as this user (docs/security.md)');
       }
       log(`fffleet-worker ${id} listening on ${url} with slots ${JSON.stringify(manager.slots)} for ${manager.kinds.join(' and ')} jobs`);
@@ -196,6 +213,7 @@ export function createWorker({
     async stop() {
       clearInterval(heartbeat);
       clearInterval(probeTimer);
+      await tunnelClient?.stop();
       await manager.close();
       if (server) await close(server);
     },
