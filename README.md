@@ -192,7 +192,8 @@ One resource, `/v1/jobs`, served the same way by a worker and by the orchestrato
 | `POST /v1/auth/token` | Orchestrator only. Client credentials in, bearer token out (see Logins). |
 | `GET /v1/auth/keys` | Orchestrator only, public. The token signing keys (JWKS). |
 | `GET /metrics` | `metrics` scope. Prometheus text format. |
-| `GET /v1/sd/prometheus` | Orchestrator only, `metrics` scope. Workers as Prometheus targets. |
+| `GET /v1/sd/prometheus` | Orchestrator only, `metrics` scope. Workers as Prometheus targets. Tunnel workers point at the orchestrator. |
+| `GET /v1/workers/:id/metrics` | Orchestrator only, `metrics` scope. Proxies a tunnel worker's `/metrics`. Other workers are not proxied. |
 | `GET /v1/capabilities` | Slots, queue length and capabilities (summed over the pool on the orchestrator). |
 | `POST /v1/jobs` | 201 started, 202 queued, 200 already known, 409 id conflict, 422 invalid spec, 503 queue full (with `retry-after`). |
 | `GET /v1/jobs`, `GET /v1/jobs/:id` | Snapshots. |
