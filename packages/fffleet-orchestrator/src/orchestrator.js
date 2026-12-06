@@ -676,14 +676,17 @@ export function createOrchestrator({
     // Tunnels (see tunnels.js). `tunnels` is open by the time the HTTP server listens, see start().
     if (path === '/v1/workers/enroll' && req.method === 'POST') {
       try {
-        if (!tunnelConfig.enrollToken) throw new FleetError('TUNNELS_DISABLED', 'worker enrolment is off: set FFFLEET_ENROLL_TOKEN', { status: 403 });
-        if (!checkBearer(req, tunnelConfig.enrollToken)) {
+        if (!tunnelConfig.enrollToken && !autoscaler?.hasTunnelPools()) throw new FleetError('TUNNELS_DISABLED', 'worker enrolment is off: set FFFLEET_ENROLL_TOKEN or give a pool "tunnel: true"', { status: 403 });
+        const body = await readJson(req);
+        // Either the shared enrol token, or the join secret of an instance a tunnel pool started (it has no enrol token).
+        const viaEnrol = Boolean(tunnelConfig.enrollToken) && checkBearer(req, tunnelConfig.enrollToken);
+        const viaJoin = !viaEnrol && Boolean(autoscaler?.acceptsTunnelJoin(body?.id, bearerOf(req)));
+        if (!viaEnrol && !viaJoin) {
           send(res, 401, { error: { code: 'UNAUTHORIZED', message: 'missing or wrong enrol token' } }, { 'www-authenticate': 'Bearer realm="fffleet"' });
           return true;
         }
-        const body = await readJson(req);
         const e = tunnels.enroll({ id: body?.id, publicKey: body?.publicKey });
-        log(`worker ${body.id} enrolled for tunnel port ${e.port}`);
+        log(`worker ${body.id} enrolled for tunnel port ${e.port}${viaJoin ? ' (autoscaled, join secret)' : ''}`);
         send(res, 200, { id: body.id, workerSecret: e.workerSecret, advertiseUrl: advertiseUrl(e.port), tunnel: tunnelParams(e) });
       } catch (err) {
         sendError(res, err);
@@ -830,7 +833,7 @@ export function createOrchestrator({
     async start() {
       if (!jobStore && stateFile) jobStore = await openSqliteJobStore(stateFile);
       if (jobStore) restore();
-      if (tunnelConfig.enrollToken && !tunnelConfig.host) throw new Error('worker enrolment needs the sshd host workers connect to (tunnel.host, FFFLEET_TUNNEL_HOST)');
+      if ((tunnelConfig.enrollToken || scaling?.pools.some(p => p.tunnel)) && !tunnelConfig.host) throw new Error('worker enrolment needs the sshd host workers connect to (tunnel.host, FFFLEET_TUNNEL_HOST)');
       tunnels = await openTunnelRegistry({ stateFile, ports: tunnelConfig.ports, keyTtlMs: tunnelConfig.keyTtlMs });
       if (oidc && scaling && !joinKey && !scaling.autoscale.joinSecret && scaling.pools.some(p => p.provider !== 'process')) {
         throw new Error('with oidc enabled, autoscale.joinSecret (or joinKey) is required so autoscaled workers\' join secrets do not derive from the signing key');
@@ -858,6 +861,11 @@ export function createOrchestrator({
             if (w) removeWorker(w, { code: 'WORKER_REMOVED', message: `worker ${id} was removed by the autoscaler` });
           },
           publicUrl: () => scaling.publicUrl ?? url,
+          // A removed autoscaled worker's tunnel key stops working at once; its port is freed later (tunnels.js).
+          revokeTunnel: id => {
+            const r = tunnels?.revoke(id);
+            if (r) log(`tunnel of autoscaled worker ${id} revoked (port ${r.port})`);
+          },
         };
         const providers = createProviders(scaling, { onExit: id => autoscaler?.exited(id), log, overrides: providerOverrides });
         autoscaler = createAutoscaler({

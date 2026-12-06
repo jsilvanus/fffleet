@@ -13,6 +13,12 @@ export const DEFAULT_PORT_RANGE = '7100-7199';
 export const DEFAULT_KEY_TTL_MS = 7 * 24 * 3600 * 1000;
 /** After a rotation the previous key keeps working this long, so a restart mid-rotation does not lose the tunnel. */
 export const ROTATION_GRACE_MS = 5 * 60 * 1000;
+/**
+ * A revoked enrolment keeps its port this long, so the reaper (which polls /v1/tunnel/revoked) has ended any live
+ * session before the port can be handed to another worker. Autoscaled workers get a new id each time, so without
+ * this they would use up the range one instance at a time.
+ */
+export const REVOKED_PORT_HOLD_MS = 10 * 60 * 1000;
 
 const MAX_KEY_LENGTH = 256;
 const ID_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -148,6 +154,7 @@ export async function openTunnelRegistry({ stateFile = null, ports = DEFAULT_POR
     enroll({ id, publicKey }) {
       if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new FleetError('INVALID_WORKER', 'worker id may use letters, digits, ".", "_" and "-" (64 characters at most)', { status: 400 });
       const key = validatePublicKey(publicKey);
+      registry.purgeRevoked();
       const existing = rows.get(id);
       const workerSecret = generateWorkerSecret();
       const t = now();
@@ -217,6 +224,21 @@ export async function openTunnelRegistry({ stateFile = null, ports = DEFAULT_POR
         }
       }
       return out;
+    },
+
+    /**
+     * Deletes revoked enrolments revoked at least `holdMs` ago, which frees their ports. Their ids stop being
+     * known, so a late registration with their old secret fails like any unknown worker.
+     * @returns {number} how many were removed
+     */
+    purgeRevoked(holdMs = REVOKED_PORT_HOLD_MS) {
+      const cutoff = now() - holdMs;
+      const gone = [...rows.values()].filter(r => r.revokedAt !== null && r.revokedAt <= cutoff);
+      for (const r of gone) {
+        rows.delete(r.id);
+        db?.prepare('DELETE FROM tunnel_enrolments WHERE id = ?').run(r.id);
+      }
+      return gone.length;
     },
 
     /** Ports of revoked enrolments: the reaper ends any live tunnel session on them. */

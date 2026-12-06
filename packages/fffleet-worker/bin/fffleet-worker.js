@@ -41,7 +41,8 @@ function tunnelFromEnv(env) {
   if (!env.FFFLEET_ORCHESTRATOR_URL) throw new Error('FFFLEET_TUNNEL=auto needs FFFLEET_ORCHESTRATOR_URL');
   if (!env.FFFLEET_STATE_DIR) throw new Error('FFFLEET_TUNNEL=auto needs FFFLEET_STATE_DIR (keys and the worker secret are kept there)');
   return {
-    enrollToken: env.FFFLEET_ENROLL_TOKEN || null,
+    // FFFLEET_ENROLL_JOIN: the join secret an autoscaled instance is started with (it enrols only while its instance lives).
+    enrollToken: env.FFFLEET_ENROLL_TOKEN || env.FFFLEET_ENROLL_JOIN || null,
     stateDir: env.FFFLEET_STATE_DIR,
     sshBin: env.FFFLEET_SSH_BIN || undefined,
     keygenBin: env.FFFLEET_SSH_KEYGEN_BIN || undefined,
@@ -67,7 +68,7 @@ const worker = createWorker({
   probe: list(env.FFFLEET_PROBE),
   probeIntervalMs: Number(env.FFFLEET_PROBE_INTERVAL_MS ?? 30000),
   orchestratorUrl: env.FFFLEET_ORCHESTRATOR_URL || null,
-  // Worker tunnel for a worker behind NAT: enrols with FFFLEET_ENROLL_TOKEN, keeps its key and secret in FFFLEET_STATE_DIR.
+  // Worker tunnel for a worker behind NAT: enrols with FFFLEET_ENROLL_TOKEN (or FFFLEET_ENROLL_JOIN), keeps its key and secret in FFFLEET_STATE_DIR.
   tunnel: tunnelFromEnv(env),
   orchestratorToken: registerLogin ?? (env.FFFLEET_WORKER_TOKEN || null),
   advertiseUrl: env.FFFLEET_ADVERTISE_URL || null,
