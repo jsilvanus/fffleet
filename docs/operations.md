@@ -104,3 +104,15 @@ To rotate the **enrolment token** (new enrolments only; existing workers keep wo
 | `a state file needs node:sqlite` | Node older than 22.13. Use the Docker image or upgrade Node. |
 
 The orchestrator logs one line per join, loss, dispatch failure and restore, so start with its output.
+
+## Worker tunnels from the command line
+
+For workers behind NAT (see the tunnel settings in the orchestrator README). Run these where the orchestrator is reachable, with an admin credential in the environment (`FFFLEET_ADMIN_TOKEN`, or `FFFLEET_ADMIN_CLIENT_ID` and `FFFLEET_ADMIN_CLIENT_SECRET`):
+
+```bash
+fffleet-orchestrator tunnels list --url https://fleet.example.org   # id, port, connected, key expiry, revoked
+fffleet-orchestrator tunnels revoke pi-1 --url https://fleet.example.org   # drops the worker; its jobs fail with WORKER_REVOKED
+fffleet-orchestrator tunnels enroll-token   # a new FFFLEET_ENROLL_TOKEN value; set it and restart
+```
+
+`enroll-token` does not store the token. Changing `FFFLEET_ENROLL_TOKEN` only affects new enrolments; enrolled workers keep their own secrets.
