@@ -95,7 +95,7 @@ test('the authenticator: open, static token, signed token, removed client', asyn
   assert.equal(who.admin, false);
   active = false;
   assert.equal(await auth(req(`Bearer ${signer.sign({ sub: 'app', scope: ['jobs'] })}`)), null, 'a removed client loses its tokens');
-  assert.deepEqual([...principal('x', ['admin']).scopes].sort(), ['admin', 'dispatch', 'jobs', 'metrics', 'worker']);
+  assert.deepEqual([...principal('x', ['admin']).scopes].sort(), ['admin', 'dispatch', 'jobs', 'metrics', 'tunnel', 'worker']);
   assert.deepEqual([...principal('x', ['dispatch']).scopes].sort(), ['dispatch', 'jobs']);
   assert.equal(principal('x', ['jobs']).all, false);
   assert.equal(principal('x', ['dispatch']).all, true);

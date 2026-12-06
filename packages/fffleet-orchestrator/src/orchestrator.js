@@ -4,6 +4,7 @@ import { normalizePlacement, preferenceFor } from './placement.js';
 import { createProviders } from './providers/index.js';
 import { openSqliteJobStore } from './job-store.js';
 import { serveUi } from './ui.js';
+import { authorizedKeysText, openTunnelRegistry } from './tunnels.js';
 import { randomUUID } from 'node:crypto';
 import { FleetError, JobRecord, createTokenProvider, byPriority, canonicalJson, followJobEvents, implicitRequirements, normalizeKinds, normalizeSlots, parseSpec, pruneFinished, resolveVariant, satisfies } from 'fffleet';
 import {
@@ -40,6 +41,8 @@ const REDISPATCH_DELAY_MS = 500;
  *   `audience` is this orchestrator's resource identifier. `scopes` maps external scope names to jobs/worker/dispatch/admin/metrics (default fleet:submit, fleet:work, fleet:dispatch, fleet:admin, fleet:metrics).
  *   `workerIdPrefix`: a worker token may also register ids that start with it (otherwise the id must equal the token's `sub`).
  *   `dispatch`: { tokenUrl, clientId, clientSecret, resource, scope? } the orchestrator logs in with to call workers that did not register with a long-lived secret; `resource` is the workers' audience.
+ * @param {object | null} [opts.tunnel]         Worker tunnels (see README "Workers behind NAT"): { enrollToken, host, sshPort, user, bind, ports, keyTtlMs, hostKeys }.
+ *   `enrollToken` admits new workers; `host` is the sshd host they connect to; `bind` is the address the tunnels listen on there.
  * @param {string | null} [opts.workerToken]    Bearer token workers register with; also sent to workers.
  * @param {number} [opts.heartbeatTimeoutMs]    A worker silent this long is dropped and its jobs fail.
  * @param {number} [opts.sweepMs]
@@ -77,9 +80,13 @@ export function createOrchestrator({
   store = null,
   adoptGraceMs = 30000,
   ui = true,
+  tunnel = null,
   log = () => {},
 } = {}) {
   const placement = normalizePlacement(placementRules);
+  const tunnelConfig = { host: null, sshPort: 22, user: 'fftunnel', bind: '127.0.0.1', hostKeys: [], enrollToken: null, ...(tunnel ?? {}) };
+  /** Tunnel enrolments (tunnels.js). Opened in start(), before the HTTP server listens. */
+  let tunnels = null;
   /** @type {Map<string, Worker>} */
   const workers = new Map();
   /** @type {Map<string, Job>} */
@@ -412,6 +419,20 @@ export function createOrchestrator({
     log(`worker ${worker.id} removed${reason ? `: ${reason.message}` : ''}`);
   }
 
+  /** Where a tunnel worker is called: the tunnel port on the sshd host's bind address. */
+  const advertiseUrl = port => `http://${tunnelConfig.bind}:${port}`;
+
+  /** What a worker needs to open its tunnel: the sshd host, user, the port to listen on there, and the host keys to pin. */
+  const tunnelParams = e => ({
+    host: tunnelConfig.host,
+    sshPort: tunnelConfig.sshPort,
+    user: tunnelConfig.user,
+    remoteBind: tunnelConfig.bind,
+    remotePort: e.port,
+    hostKeys: tunnelConfig.hostKeys,
+    keyExpiresAt: new Date(e.keyExpiresAt).toISOString(),
+  });
+
   function register(body, bearer = null) {
     if (!body || typeof body.id !== 'string' || !body.id || typeof body.url !== 'string') {
       throw new FleetError('INVALID_WORKER', 'register needs id and url', { status: 400 });
@@ -624,11 +645,15 @@ export function createOrchestrator({
       try {
         const body = await readJson(req);
         const given = bearerOf(req);
+        // A worker enrolled for a tunnel registers with its own secret only (a revoked one gets 401), and its URL is
+        // the one the orchestrator gave it, never the one in the body.
+        const enrolled = Boolean(body && typeof body.id === 'string' && tunnels?.get(body.id));
+        const tunnelWorker = enrolled && Boolean(given) && tunnels.authenticate(body.id, given);
         // The shared worker token (open when none is set and no issuer is configured), or the join secret of a
         // worker this orchestrator started itself, or a token with the `worker` scope for this worker id.
-        let ok = (workerToken ? checkBearer(req, workerToken) : !oidc) || (given && body && autoscaler?.acceptsJoin(body.id, given));
+        let ok = tunnelWorker || (!enrolled && ((workerToken ? checkBearer(req, workerToken) : !oidc) || (given && body && autoscaler?.acceptsJoin(body.id, given))));
         let bearer = given;
-        if (!ok && given && body && typeof body.id === 'string') {
+        if (!ok && !enrolled && given && body && typeof body.id === 'string') {
           const who = await authenticate(req);
           // Admin tokens (the static token, `admin` clients) never register workers, as before: workers get the `worker` scope.
           if (who && who.scopes.has('worker') && !who.admin && workerIdAllowed(who, body.id)) {
@@ -641,9 +666,83 @@ export function createOrchestrator({
           send(res, 401, { error: { code: 'UNAUTHORIZED', message: 'missing or wrong worker token' } });
           return true;
         }
+        if (tunnelWorker) body.url = advertiseUrl(tunnels.get(body.id).port);
         send(res, 200, register(body, bearer));
       } catch (err) {
         sendError(res, err);
+      }
+      return true;
+    }
+    // Tunnels (see tunnels.js). `tunnels` is open by the time the HTTP server listens, see start().
+    if (path === '/v1/workers/enroll' && req.method === 'POST') {
+      try {
+        if (!tunnelConfig.enrollToken) throw new FleetError('TUNNELS_DISABLED', 'worker enrolment is off: set FFFLEET_ENROLL_TOKEN', { status: 403 });
+        if (!checkBearer(req, tunnelConfig.enrollToken)) {
+          send(res, 401, { error: { code: 'UNAUTHORIZED', message: 'missing or wrong enrol token' } }, { 'www-authenticate': 'Bearer realm="fffleet"' });
+          return true;
+        }
+        const body = await readJson(req);
+        const e = tunnels.enroll({ id: body?.id, publicKey: body?.publicKey });
+        log(`worker ${body.id} enrolled for tunnel port ${e.port}`);
+        send(res, 200, { id: body.id, workerSecret: e.workerSecret, advertiseUrl: advertiseUrl(e.port), tunnel: tunnelParams(e) });
+      } catch (err) {
+        sendError(res, err);
+      }
+      return true;
+    }
+    const rotate = path.match(/^\/v1\/workers\/([^/]+)\/rotate-key$/);
+    if (rotate && req.method === 'POST') {
+      try {
+        const id = decodeURIComponent(rotate[1]);
+        const body = await readJson(req);
+        const r = tunnels.rotate(id, bearerOf(req), body?.publicKey);
+        log(`worker ${id} rotated its tunnel key`);
+        send(res, 200, {
+          id,
+          advertiseUrl: advertiseUrl(r.port),
+          tunnel: { ...tunnelParams({ port: r.port, keyExpiresAt: r.keyExpiresAt }), graceUntil: r.graceUntil > 0 ? new Date(r.graceUntil).toISOString() : null },
+        });
+      } catch (err) {
+        sendError(res, err);
+      }
+      return true;
+    }
+    if (path === '/v1/tunnel/authorized-keys' && req.method === 'GET') {
+      // For the sshd helper (fffleet-tunnel-keys): one authorized_keys line per valid key of this fingerprint.
+      // Anything it does not recognise gets an empty answer, which sshd reads as "no key".
+      if (allowed(res, who, 'tunnel')) {
+        const fp = reqUrl.searchParams.get('fp') ?? '';
+        const entries = /^SHA256:[A-Za-z0-9+/]{43}$/.test(fp) ? tunnels.validKeysFor(fp) : [];
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(authorizedKeysText(entries, tunnelConfig.bind));
+      }
+      return true;
+    }
+    if (path === '/v1/tunnel/revoked' && req.method === 'GET') {
+      // For the reaper on the sshd host (fffleet-tunnel-reaper): plain text, one port per line; live sessions on them end.
+      if (allowed(res, who, 'tunnel')) {
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(tunnels.revoked().map(r => `${r.port}\n`).join(''));
+      }
+      return true;
+    }
+    if (path === '/v1/tunnels' && req.method === 'GET') {
+      if (allowed(res, who, 'admin')) send(res, 200, { tunnels: tunnels.list().map(t => ({ ...t, connected: workers.has(t.id) })) });
+      return true;
+    }
+    const revokeTunnel = path.match(/^\/v1\/tunnels\/([^/]+)\/revoke$/);
+    if (revokeTunnel && req.method === 'POST') {
+      if (allowed(res, who, 'admin')) {
+        const id = decodeURIComponent(revokeTunnel[1]);
+        const r = tunnels.revoke(id);
+        if (!r) {
+          send(res, 404, { error: { code: 'NOT_FOUND', message: 'no tunnel enrolment with that id' } });
+        } else {
+          const worker = workers.get(id);
+          if (worker) removeWorker(worker, { code: 'WORKER_REVOKED', message: `worker ${id} was revoked` });
+          log(`tunnel of worker ${id} revoked (port ${r.port})`);
+          send(res, 200, { id, port: r.port, revokedAt: new Date(r.revokedAt).toISOString(), connected: false });
+        }
       }
       return true;
     }
@@ -697,6 +796,8 @@ export function createOrchestrator({
     async start() {
       if (!jobStore && stateFile) jobStore = await openSqliteJobStore(stateFile);
       if (jobStore) restore();
+      if (tunnelConfig.enrollToken && !tunnelConfig.host) throw new Error('worker enrolment needs the sshd host workers connect to (tunnel.host, FFFLEET_TUNNEL_HOST)');
+      tunnels = await openTunnelRegistry({ stateFile, ports: tunnelConfig.ports, keyTtlMs: tunnelConfig.keyTtlMs });
       if (oidc && scaling && !joinKey && !scaling.autoscale.joinSecret && scaling.pools.some(p => p.provider !== 'process')) {
         throw new Error('with oidc enabled, autoscale.joinSecret (or joinKey) is required so autoscaled workers\' join secrets do not derive from the signing key');
       }
@@ -739,6 +840,7 @@ export function createOrchestrator({
     },
     async stop() {
       await autoscaler?.stop();
+      tunnels?.close();
       clearInterval(sweeper);
       clearInterval(dispatchTimer);
       clearTimeout(pumpTimer);

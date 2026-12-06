@@ -413,7 +413,7 @@ export class JobRecord {
 export function byPriority(a: JobRecord, b: JobRecord): number;
 export function pruneFinished(jobs: Map<string, JobRecord>, keep: number): void;
 
-export type Scope = 'jobs' | 'metrics' | 'admin' | 'worker' | 'dispatch';
+export type Scope = 'jobs' | 'metrics' | 'admin' | 'worker' | 'dispatch' | 'tunnel';
 export const SCOPES: readonly Scope[];
 /** Hashes a client secret for the clients file (`scrypt$...`). */
 export function hashSecret(secret: string): Promise<string>;
