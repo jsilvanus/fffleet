@@ -10,12 +10,13 @@
   ],
   "scripts": {
     "test": "npm run test:unit && npm run test:e2e",
-    "test:unit": "npm test --workspaces && npm run test:types",
+    "test:unit": "npm test --workspaces && npm run test:types && npm run test:deploy",
     "test:e2e": "node --test --test-concurrency=1 test/e2e/*.e2e.test.js",
     "changeset": "changeset",
     "version-packages": "changeset version && npm install --package-lock-only --ignore-scripts",
     "release": "changeset publish",
-    "test:types": "tsc -p test/types"
+    "test:types": "tsc -p test/types",
+    "test:deploy": "node --test test/deploy/*.test.js"
   },
   "engines": {
     "node": ">=20"

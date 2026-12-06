@@ -1,0 +1,62 @@
+#!/bin/sh
+# Ends live tunnel sessions whose keys were revoked on the orchestrator.
+# Runs as root (it needs to signal sshd children of the fftunnel account).
+#
+# Every FFFLEET_REAPER_INTERVAL seconds (default 10) it asks the orchestrator for the
+# revoked tunnel ports and kills the sshd session that holds each listener, but only if
+# that process is an sshd session of the fftunnel account. Nothing else is ever signalled.
+#
+# Config: /etc/fffleet/tunnel.env (same file as the keys helper), containing
+#   FFFLEET_TUNNEL_URL=http://<orchestrator private address>:<port>
+#   FFFLEET_TUNNEL_TOKEN=<tunnel-sshd scope token>
+# Optional: FFFLEET_REAPER_INTERVAL, FFFLEET_TUNNEL_USER (default fftunnel).
+#
+# Expected reply from GET /v1/tunnel/revoked: plain text, one port per line.
+
+set -u
+PATH="${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
+
+ENV_FILE="${FFFLEET_TUNNEL_ENV:-/etc/fffleet/tunnel.env}"
+[ -r "$ENV_FILE" ] || { echo "reaper: cannot read $ENV_FILE" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+: "${FFFLEET_TUNNEL_URL:?set in $ENV_FILE}"
+: "${FFFLEET_TUNNEL_TOKEN:?set in $ENV_FILE}"
+INTERVAL="${FFFLEET_REAPER_INTERVAL:-10}"
+TUNNEL_USER="${FFFLEET_TUNNEL_USER:-fftunnel}"
+
+log() { echo "fffleet-tunnel-reaper: $*" >&2; }
+
+# Find the pid of the sshd session that owns a listener on the given port.
+listener_pid() {
+  ss -Htlnp "sport = :$1" 2>/dev/null |
+    sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+kill_port() {
+  port=$1
+  pid=$(listener_pid "$port")
+  [ -n "$pid" ] || return 0
+  owner=$(ps -o user= -p "$pid" 2>/dev/null | tr -d ' ')
+  args=$(ps -o args= -p "$pid" 2>/dev/null)
+  case "$args" in
+    "sshd: $TUNNEL_USER"*) ;;
+    *) log "port $port held by pid $pid ($args), not an $TUNNEL_USER session; not touching it"; return 0 ;;
+  esac
+  [ "$owner" = "$TUNNEL_USER" ] || [ -z "$owner" ] || { log "pid $pid owner mismatch"; return 0; }
+  log "ending revoked tunnel on port $port (pid $pid)"
+  kill -TERM "$pid" 2>/dev/null || true
+}
+
+while :; do
+  REVOKED=$(printf 'header = "Authorization: Bearer %s"\n' "$FFFLEET_TUNNEL_TOKEN" |
+    curl -fsS --max-time 3 -K - "$FFFLEET_TUNNEL_URL/v1/tunnel/revoked" 2>/dev/null) || REVOKED=""
+  printf '%s\n' "$REVOKED" | while IFS= read -r PORT; do
+    case "$PORT" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || continue
+    kill_port "$PORT"
+  done
+  sleep "$INTERVAL"
+done
