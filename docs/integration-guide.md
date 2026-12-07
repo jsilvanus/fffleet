@@ -146,7 +146,7 @@ Add `isolate: true` to the default export to run every job in a child process, s
 export default { type: 'transcribe', isolate: true, memoryMb: 1024, timeoutMs: 600_000, run: async (spec, rt) => { /* ... */ } };
 ```
 
-See *Isolated executors* in `security.md` for what isolation does and does not cover.
+The child runs with a reduced environment: it does not inherit the worker's tokens or cloud keys. If the executor needs an environment variable, name it in the descriptor, for example `env: ['MY_SERVICE_URL']`. See *Isolated executors* in `security.md` for what isolation does and does not cover.
 
 ```js
 await fleet.submit({ kind: 'batch', type: 'transcribe', transcribe: { url: '...' } });   // routed to workers claiming type:transcribe
