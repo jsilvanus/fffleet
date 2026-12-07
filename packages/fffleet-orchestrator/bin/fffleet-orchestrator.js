@@ -67,6 +67,42 @@ if (oidc?.dispatch && !(oidc.dispatch.tokenUrl && oidc.dispatch.clientSecret)) {
   process.exit(1);
 }
 
+// Dashboard login through an OIDC issuer (authorization code + PKCE). Off unless FFFLEET_LOGIN_OIDC_ISSUER is set.
+// Groups in the ID token map to fffleet scopes, e.g. FFFLEET_LOGIN_OIDC_GROUP_MAP=fleet-admins=admin,fleet-viewers=metrics.
+const oidcLogin = env.FFFLEET_LOGIN_OIDC_ISSUER
+  ? {
+      issuer: env.FFFLEET_LOGIN_OIDC_ISSUER,
+      clientId: env.FFFLEET_LOGIN_OIDC_CLIENT_ID,
+      clientSecret: env.FFFLEET_LOGIN_OIDC_CLIENT_SECRET,
+      redirectUri: env.FFFLEET_LOGIN_OIDC_REDIRECT_URI,
+      uiUrl: env.FFFLEET_LOGIN_OIDC_UI_URL || undefined,
+      scopes: env.FFFLEET_LOGIN_OIDC_SCOPES || undefined,
+      groupsClaim: env.FFFLEET_LOGIN_OIDC_GROUPS_CLAIM || undefined,
+      groupMap: env.FFFLEET_LOGIN_OIDC_GROUP_MAP || null,
+      tokenAuth: env.FFFLEET_LOGIN_OIDC_TOKEN_AUTH || undefined,
+    }
+  : null;
+if (oidcLogin && !(oidcLogin.clientId && oidcLogin.clientSecret && oidcLogin.redirectUri && oidcLogin.groupMap)) {
+  console.error('[fffleet-orchestrator] FFFLEET_LOGIN_OIDC_ISSUER needs FFFLEET_LOGIN_OIDC_CLIENT_ID, _CLIENT_SECRET, _REDIRECT_URI and _GROUP_MAP');
+  process.exit(1);
+}
+
+// Optional self-registration in a discovery catalogue with the OIDC client's own credentials. Off unless FFFLEET_DISCOVERY_URL is set.
+const discovery = env.FFFLEET_DISCOVERY_URL
+  ? {
+      baseUrl: env.FFFLEET_DISCOVERY_URL,
+      clientId: env.FFFLEET_DISCOVERY_CLIENT_ID || env.FFFLEET_LOGIN_OIDC_CLIENT_ID,
+      clientSecret: env.FFFLEET_DISCOVERY_CLIENT_SECRET || env.FFFLEET_LOGIN_OIDC_CLIENT_SECRET,
+      serviceId: env.FFFLEET_DISCOVERY_SERVICE_ID,
+      name: env.FFFLEET_DISCOVERY_NAME,
+      type: env.FFFLEET_DISCOVERY_TYPE,
+      venue: env.FFFLEET_DISCOVERY_VENUE,
+      endpointUrl: env.FFFLEET_DISCOVERY_ENDPOINT_URL,
+      capabilities: env.FFFLEET_DISCOVERY_CAPABILITIES ? env.FFFLEET_DISCOVERY_CAPABILITIES.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+      refreshMs: env.FFFLEET_DISCOVERY_REFRESH ? parseDuration(env.FFFLEET_DISCOVERY_REFRESH, 'FFFLEET_DISCOVERY_REFRESH') : undefined,
+    }
+  : null;
+
 // Workers behind NAT enrol with FFFLEET_ENROLL_TOKEN and reach the orchestrator through an ssh -R tunnel to FFFLEET_TUNNEL_HOST.
 const tunnel = env.FFFLEET_ENROLL_TOKEN || env.FFFLEET_TUNNEL_HOST || env.FFFLEET_TUNNEL_TOKEN
   ? {
@@ -85,6 +121,8 @@ const tunnel = env.FFFLEET_ENROLL_TOKEN || env.FFFLEET_TUNNEL_HOST || env.FFFLEE
 
 const orchestrator = createOrchestrator({
   oidc,
+  oidcLogin,
+  discovery,
   scaling,
   tunnel,
   placement,

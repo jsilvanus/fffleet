@@ -5,6 +5,8 @@ import { normalizePlacement, preferenceFor } from './placement.js';
 import { createProviders } from './providers/index.js';
 import { openSqliteJobStore } from './job-store.js';
 import { serveUi } from './ui.js';
+import { createOidcLogin, OIDC_SUB_PREFIX } from './oidc-login.js';
+import { createDiscoveryRegistration } from './discovery-register.js';
 import { authorizedKeysText, openTunnelRegistry } from './tunnels.js';
 import { randomUUID } from 'node:crypto';
 import { FleetError, JobRecord, createTokenProvider, byPriority, canonicalJson, followJobEvents, implicitRequirements, normalizeKinds, normalizeSlots, parseSpec, pruneFinished, resolveVariant, satisfies } from 'fffleet';
@@ -15,6 +17,12 @@ import {
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const REDISPATCH_DELAY_MS = 500;
+
+/** A redirect that keeps the body out of the response; the login token travels only in the Location fragment. */
+function redirectTo(res, location) {
+  res.writeHead(302, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+  res.end();
+}
 
 /**
  * The orchestrator: one job API in front of many workers. It queues jobs by priority, sends each
@@ -71,6 +79,8 @@ export function createOrchestrator({
   providers: providerOverrides = {},
   joinKey = null,
   oidc = null,
+  oidcLogin: loginOptions = null,
+  discovery: discoveryOptions = null,
   workerToken = null,
   heartbeatTimeoutMs = 15000,
   sweepMs = 1000,
@@ -120,14 +130,18 @@ export function createOrchestrator({
   const clientStore = createClientStore(clients);
   const signer = createTokenSigner({ privateKey: signingKey ?? loadSigningKey(signingKeyFile), ttlSeconds: tokenTtlSeconds });
   const external = oidc ? createExternalIssuer({ issuer: oidc.issuer, jwksUrl: oidc.jwksUrl, audience: oidc.audience, scopes: oidc.scopes, fetch: oidc.fetch }) : null;
+  // Dashboard login through an OIDC issuer (off unless loginOptions is set). Its tokens are signed by this signer, sub "oidc:<sub>".
+  const oidcLogin = loginOptions ? createOidcLogin({ ...loginOptions, signer }) : null;
+  // Optional catalogue self-registration (off unless discoveryOptions is set). See discovery-register.js.
+  const discovery = discoveryOptions ? createDiscoveryRegistration({ log, ...discoveryOptions }) : null;
   const authenticateBase = createAuthenticator({
     token,
-    verify: clientStore ? createTokenVerifier({ getKey: kid => (kid === signer.kid ? signer.publicKey : null) }) : null,
-    isActive: sub => clientStore?.has(sub) ?? false,
+    verify: clientStore || oidcLogin ? createTokenVerifier({ getKey: kid => (kid === signer.kid ? signer.publicKey : null) }) : null,
+    isActive: sub => (clientStore?.has(sub) ?? false) || (oidcLogin !== null && sub.startsWith(OIDC_SUB_PREFIX)),
     external,
   });
   // Open mode: no token, no clients file and no issuer, so every request is admin. The sshd helpers still need their token then.
-  const authOpen = !token && !clientStore && !oidc;
+  const authOpen = !token && !clientStore && !oidc && !oidcLogin;
   // The sshd token authenticates as the `tunnel` scope only, so it is refused everywhere but the two helper endpoints.
   const authenticateRaw = async req => (sshdToken && checkBearer(req, sshdToken) ? principal('tunnel-sshd', ['tunnel']) : authenticateBase(req));
   // A client id that exists in the clients file and also comes with a token from the issuer would share jobs: say so once.
@@ -648,6 +662,27 @@ export function createOrchestrator({
   async function extraRoutes(req, res, reqUrl, who) {
     const path = reqUrl.pathname;
     if (ui && (await serveUi(req, res, path))) return true;
+    if (path === '/v1/auth/methods' && req.method === 'GET') {
+      send(res, 200, { password: true, oidc: oidcLogin !== null }, { 'cache-control': 'no-store' });
+      return true;
+    }
+    if (oidcLogin && path === '/v1/auth/oidc/login' && req.method === 'GET') {
+      const location = await oidcLogin.start().catch(err => {
+        log(`OIDC login could not start: ${err.message}`);
+        return null;
+      });
+      redirectTo(res, location ?? `${oidcLogin.ui}#oidc_error=login_unavailable`);
+      return true;
+    }
+    if (oidcLogin && path === '/v1/auth/oidc/callback' && req.method === 'GET') {
+      const out = await oidcLogin.finish(reqUrl.searchParams).catch(err => {
+        log(`OIDC callback failed: ${err.message}`);
+        return { ok: false, location: `${oidcLogin.ui}#oidc_error=provider_unreachable` };
+      });
+      m.tokensIssued.inc({ client: out.ok ? 'oidc' : 'oidc-failed' });
+      redirectTo(res, out.location);
+      return true;
+    }
     if (path === '/v1/auth/token' && req.method === 'POST') {
       const raw = (await readBody(req, 64 * 1024)).toString('utf8');
       const json = (req.headers['content-type'] ?? '').includes('application/json');
@@ -889,6 +924,7 @@ export function createOrchestrator({
       if ((token || clientStore) && !oidc && !workerToken && !scaling) log('no FFFLEET_WORKER_TOKEN: anyone who can reach this orchestrator can register a worker and receive jobs (docs/security.md)');
       if (oidc && !oidc.dispatch && !workerToken) log('oidc without dispatch credentials and without FFFLEET_WORKER_TOKEN: workers that register with an issuer token are called without credentials (see docs/security.md)');
       await refreshDispatchToken();
+      discovery?.start();
       dispatchTimer = setInterval(refreshDispatchToken, 30000);
       dispatchTimer.unref?.();
       sweeper = setInterval(sweep, sweepMs);
@@ -931,6 +967,7 @@ export function createOrchestrator({
       tunnels?.close();
       clearInterval(sweeper);
       clearInterval(dispatchTimer);
+      discovery?.stop();
       clearTimeout(pumpTimer);
       for (const job of jobs.values()) job.follow?.abort();
       if (server) await close(server);
