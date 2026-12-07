@@ -1,5 +1,15 @@
 # fffleet-orchestrator
 
+## 2.13.0
+
+### Minor Changes
+
+- a48d9ae: Dashboard login through a generic OpenID Connect issuer (authorization code + PKCE, group-to-scope mapping), and optional self-registration in a service discovery catalogue. Both are off unless configured with `FFFLEET_LOGIN_OIDC_*` and `FFFLEET_DISCOVERY_*`.
+
+### Patch Changes
+
+- fffleet@2.13.0
+
 ## 2.12.0
 
 ### Patch Changes
