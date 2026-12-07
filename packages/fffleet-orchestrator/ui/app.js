@@ -3,6 +3,10 @@
 
 import { describeTunnel } from './tunnel-model.js';
 
+// The API is reached relative to this script, which sits in <base>/ui/, so the dashboard works behind a reverse proxy
+// that serves it under a prefix (for example /fleet/ui/ with /fleet/v1/ for the API). Never use a root-relative URL here.
+const api = path => new URL(`..${path}`, import.meta.url).href;
+
 const POLL_MS = 1000;
 const KEY = 'fffleet-ui-token';
 const $ = id => document.getElementById(id);
@@ -41,7 +45,7 @@ async function login(form) {
     client_id: form.get('client_id'),
     client_secret: form.get('client_secret'),
   });
-  const res = await fetch('/v1/auth/token', { method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+  const res = await fetch(api('/v1/auth/token'), { method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
   const json = await res.json().catch(() => ({}));
   if (!res.ok || !json.access_token) throw new Error(json.error_description ?? `login failed (HTTP ${res.status})`);
   writeToken(json.access_token);
@@ -57,7 +61,7 @@ function logout(message = '') {
 
 /** GET with the token. Returns null when the token is no longer accepted. */
 async function get(path) {
-  const res = await fetch(path, { headers: { authorization: `Bearer ${token}` } });
+  const res = await fetch(api(path), { headers: { authorization: `Bearer ${token}` } });
   if (res.status === 401) return null;
   if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
   return res.json();
@@ -208,7 +212,7 @@ async function poll() {
 
 /** POST the revoke for one enrolment. The orchestrator also drops the worker from the pool. */
 async function revokeTunnel(id) {
-  const res = await fetch(`/v1/tunnels/${encodeURIComponent(id)}/revoke`, {
+  const res = await fetch(api(`/v1/tunnels/${encodeURIComponent(id)}/revoke`), {
     method: 'POST',
     headers: { authorization: `Bearer ${token}` },
   });
