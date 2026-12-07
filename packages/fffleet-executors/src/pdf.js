@@ -11,12 +11,16 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { ExecutorError, deliver, findInput, intIn, outputFor, stageInput } from './stage.js';
+import { ExecutorError, checkOutputLimits, deliver, findInput, intIn, outputFor, stageInput } from './stage.js';
 
 const exec = promisify(execFile);
 const INFO_TIMEOUT_MS = 15_000;
 const RENDER_TIMEOUT_MS = 60_000;
 const MAX_PAGE = 10_000;
+
+export const PDF_LIMITS = {
+  maxPixels: 40_000_000,       // a rendered page above this many pixels is refused before pdftoppm runs
+};
 
 /** Runs a poppler tool and maps its failures to fffleet errors. */
 async function tool(name, args, { rt, timeout, code }) {
@@ -29,6 +33,32 @@ async function tool(name, args, { rt, timeout, code }) {
     const stderr = String(err.stderr ?? '').trim().slice(-2000) || null;
     throw new ExecutorError(code, `${name} failed: ${stderr ?? err.message}`, { status: 422, details: { stderrTail: stderr } });
   }
+}
+
+/**
+ * Refuses a page that would render above PDF_LIMITS.maxPixels at `dpi`. The page size comes from pdfinfo, since
+ * pdftoppm would allocate the whole bitmap. A page pdfinfo cannot report (past the end) is left to pdftoppm, which
+ * fails with RENDER_FAILED as before.
+ */
+async function checkPageSize(path, page, dpi, rt) {
+  let stdout;
+  try {
+    ({ stdout } = await tool('pdfinfo', ['-f', String(page), '-l', String(page), path], { rt, timeout: INFO_TIMEOUT_MS, code: 'RENDER_FAILED' }));
+  } catch (err) {
+    if (err instanceof ExecutorError && err.code === 'RENDER_FAILED') return;
+    throw err;
+  }
+  const m = /^Page\s+(\d+)\s+size:\s+([\d.]+)\s+x\s+([\d.]+)\s+pts/m.exec(stdout);
+  if (!m) return;
+  const width = Number(m[2]);
+  const height = Number(m[3]);
+  const pixels = (width * dpi / 72) * (height * dpi / 72);
+  if (pixels <= PDF_LIMITS.maxPixels) return;
+  const maxDpi = Math.floor(72 * Math.sqrt(PDF_LIMITS.maxPixels / (width * height)));
+  throw new ExecutorError('PAGE_TOO_LARGE', `page ${page} is ${width} x ${height} pts; at ${dpi} dpi it would be ${Math.round(pixels)} pixels (the limit is ${PDF_LIMITS.maxPixels}). The largest dpi that fits this page is ${maxDpi}`, {
+    status: 422,
+    details: { page, widthPts: width, heightPts: height, dpi, maxDpi },
+  });
 }
 
 function parsePdfSpec(spec) {
@@ -46,6 +76,7 @@ function parsePdfSpec(spec) {
 async function run(spec, rt) {
   const cfg = parsePdfSpec(spec);
   const input = findInput(spec, cfg.input);
+  checkOutputLimits(spec);
   const path = await stageInput(input, rt);
 
   if (cfg.op === 'pageCount') {
@@ -57,6 +88,7 @@ async function run(spec, rt) {
     return { exitCode: 0, outputs: [{ name: 'info', uri: 'inline:', bytes: json.length, contentType: 'application/json', data }], stderrTail: null };
   }
 
+  await checkPageSize(path, cfg.page, cfg.dpi, rt);
   const dir = await mkdtemp(join(rt.workDir, 'render-'));
   try {
     const prefix = join(dir, 'page');

@@ -19,9 +19,10 @@
 // carry base64. Limits (LIMITS below): input pixels, operations per job, output bytes per operation.
 //
 // sharp is imported inside run(), so the worker process that only dispatches jobs never loads it.
-import { ExecutorError, checkName, deliver, findInput, intIn, outputFor, stageInput } from './stage.js';
+import { ExecutorError, LIMITS as STAGE_LIMITS, checkName, checkOutputLimits, deliver, findInput, intIn, outputFor, stageInput } from './stage.js';
 
 export const LIMITS = {
+  ...STAGE_LIMITS,             // maxInputBytes, maxInlineOutputBytes, maxOutputBytes
   maxPixels: 40_000_000,       // sharp limitInputPixels: larger inputs are refused before decoding
   maxOperations: 16,
   maxDimension: 10_000,
@@ -80,8 +81,9 @@ export function parseImageSpec(spec) {
 async function run(spec, rt) {
   const cfg = parseImageSpec(spec);
   const input = findInput(spec, cfg.input);
-  // Check the outputs' names before any work is done.
+  // Check the outputs' names and limits before any work is done.
   for (const op of cfg.operations) outputFor(spec, op.name);
+  checkOutputLimits(spec);
   const path = await stageInput(input, rt);
   const { default: sharp } = await import('sharp');
   const open = () => sharp(path, { limitInputPixels: LIMITS.maxPixels, density: cfg.density, failOn: 'error' });

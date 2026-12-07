@@ -38,7 +38,7 @@ await fleet.submit({
 - Each operation gives an output with `width`, `height`, `format` and `size`. Inline outputs carry `base64`.
 - `analysis` adds an inline `analysis` output with JSON: `metadata` (width, height, format, hasAlpha, pages) and `dominantColor` (`{ r, g, b, hex }`).
 
-Limits: 40 megapixels of input (`limitInputPixels`), 16 operations per job, 10 000 pixels per side, 8 MiB per output unless the output sets `maxBytes`. The values are in `LIMITS` in `src/image.js`.
+Limits: 40 megapixels of input (`limitInputPixels`), 16 operations per job, 10 000 pixels per side, 8 MiB per output unless the output sets `maxBytes` (at most 64 MiB for `inline:` outputs and 1 GiB for others). Inputs are capped at 256 MiB (`LIMITS.maxInputBytes`); an input may set a lower `maxBytes`, never a higher one. Refused inputs fail with `INPUT_TOO_LARGE` (413). The values are in `LIMITS` in `src/image.js` and `src/stage.js`.
 
 ## PDF job
 
@@ -50,7 +50,7 @@ await fleet.submit({ kind: 'batch', type: 'pdf', inputs: [{ name: 'document', ur
 // result: outputs[0] is "page", image/png
 ```
 
-`dpi` is 36–600 (default 150); `page` starts at 1. `pdfinfo` has a 15 s limit and `pdftoppm` 60 s. A missing tool fails with `TOOL_MISSING`.
+`dpi` is 36–600 (default 150); `page` starts at 1. `pdfinfo` has a 15 s limit and `pdftoppm` 60 s. A missing tool fails with `TOOL_MISSING`. A page that would render above 40 megapixels at the requested dpi fails with `PAGE_TOO_LARGE` (422), and the error names the largest dpi that fits that page.
 
 ## Application-specific parts stay in the application
 
