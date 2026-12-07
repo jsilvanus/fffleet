@@ -4,6 +4,7 @@ import { SCOPES, generateSecret, hashSecret } from 'fffleet';
 import { loadConfig, parseDuration } from '../src/config.js';
 import { createOrchestrator } from '../src/orchestrator.js';
 import { runTunnelsCommand } from '../src/tunnel-cli.js';
+import { runStateCommand } from '../src/state-backup.js';
 
 const env = process.env;
 const log = msg => console.log(`[fffleet-orchestrator] ${msg}`);
@@ -11,6 +12,11 @@ const log = msg => console.log(`[fffleet-orchestrator] ${msg}`);
 if (process.argv[2] === 'add-client') {
   await addClient(process.argv.slice(3));
   process.exit(0);
+}
+
+// backup <dir> / restore <dir>: the state file, the clients file and (with a flag) the signing key. See docs/operations.md.
+if (process.argv[2] === 'backup' || process.argv[2] === 'restore') {
+  process.exit(await runStateCommand(process.argv.slice(2)));
 }
 
 if (process.argv[2] === 'tunnels') {
