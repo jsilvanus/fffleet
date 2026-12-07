@@ -177,3 +177,11 @@ test('variants of other executor types replace the type section', () => {
   assert.deepEqual(resolveVariant(spec, { workerId: 'w' }).spec.thing, { mode: 'b' });
   assert.deepEqual(resolveVariant(spec, { workerId: 'v' }).spec.thing, { mode: 'a' });
 });
+
+test('a batch spec with stdin and no inputs, and inline outputs, is valid (the stdin is the input)', () => {
+  const r = validateSpec({ kind: 'batch', type: 'image', stdin: true, inputs: [], outputs: [{ name: 'thumb', uri: 'inline:' }], image: { operations: [{ name: 'thumb', format: 'webp' }] } });
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
+  assert.equal(r.spec.stdin, true);
+  assert.deepEqual(r.spec.inputs, []);
+  assert.ok(r.spec.requires.includes('result:inline'));
+});

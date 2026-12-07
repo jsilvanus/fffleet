@@ -1,6 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,8 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import executorsDefault, { image, pdf } from '../src/index.js';
 import { LIMITS, parseImageSpec } from '../src/image.js';
+import { LIMITS as STAGE_LIMITS, findInput, outputLimit, stageInput } from '../src/stage.js';
+import { PDF_LIMITS } from '../src/pdf.js';
 
 const exec = promisify(execFile);
 let dir;
@@ -25,10 +28,10 @@ async function redPng(name = 'red.png') {
   return path;
 }
 
-/** A minimal PDF with `pages` blank pages of MediaBox 612x792 points. */
-function makePdf(pages) {
+/** A minimal PDF with `pages` blank pages of MediaBox `box` (default 612x792 points). */
+function makePdf(pages, box = [612, 792]) {
   const objs = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${3 + i} 0 R`).join(' ')}] /Count ${pages} >>`];
-  for (let i = 0; i < pages; i++) objs.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>');
+  for (let i = 0; i < pages; i++) objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${box[0]} ${box[1]}] >>`);
   let out = '%PDF-1.4\n';
   const offsets = objs.map((o, i) => {
     const at = Buffer.byteLength(out);
@@ -41,9 +44,9 @@ function makePdf(pages) {
   return out;
 }
 
-async function pdfFile(pages, name = `doc-${pages}.pdf`) {
+async function pdfFile(pages, name = `doc-${pages}.pdf`, box) {
   const path = join(dir, name);
-  await writeFile(path, makePdf(pages));
+  await writeFile(path, makePdf(pages, box));
   return path;
 }
 
@@ -69,6 +72,37 @@ async function code(promise) {
     return err.code;
   }
   return 'no error';
+}
+
+async function errorOf(promise) {
+  try {
+    await promise;
+  } catch (err) {
+    return err;
+  }
+  return null;
+}
+
+/** A local HTTP server that answers every request with the given chunks; `declare` sets a content-length. */
+async function serve(chunks, { declare = false } = {}) {
+  const server = createServer((req, res) => {
+    if (declare) {
+      res.writeHead(200, { 'content-length': String(chunks.reduce((n, c) => n + c.length, 0)) });
+      for (const c of chunks) res.write(c);
+      res.end();
+      return;
+    }
+    res.writeHead(200);
+    for (const c of chunks.slice(0, -1)) res.write(c);
+    res.end(chunks.at(-1));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${server.address().port}/a.png`, close: () => new Promise(resolve => server.close(resolve)) };
+}
+
+/** A fresh work directory, so a test can check which files the executor left behind. */
+async function freshWork() {
+  return mkdtemp(join(dir, 'work-'));
 }
 
 test('the package exports both executors as isolated descriptors', () => {
@@ -209,4 +243,182 @@ test('pdf: a page past the end, a bad page number, or a bad file fail with their
   const junk = join(dir, 'junk.pdf');
   await writeFile(junk, 'not a pdf');
   assert.equal(await code(pdf.run({ id: 'j', kind: 'batch', type: 'pdf', inputs: [{ name: 'document', uri: uri(junk) }], pdf: { op: 'pageCount' } }, rt())), 'PDF_INVALID');
+});
+
+test('input: a file over its maxBytes is refused with INPUT_TOO_LARGE (413)', async () => {
+  const src = await redPng();
+  const spec = imageSpec(src, { operations: [{ name: 'a', format: 'png' }] });
+  spec.inputs[0].maxBytes = 10;
+  const err = await errorOf(image.run(spec, rt()));
+  assert.equal(err.code, 'INPUT_TOO_LARGE');
+  assert.equal(err.status, 413);
+});
+
+test('input: a per-spec maxBytes may only lower LIMITS.maxInputBytes, and the default is that limit', async () => {
+  const src = await redPng();
+  const saved = STAGE_LIMITS.maxInputBytes;
+  STAGE_LIMITS.maxInputBytes = 100;
+  try {
+    const asked = imageSpec(src, { operations: [{ name: 'a', format: 'png' }] });
+    asked.inputs[0].maxBytes = 1e12;
+    assert.equal(await code(image.run(asked, rt())), 'INPUT_TOO_LARGE');
+    const dflt = imageSpec(src, { operations: [{ name: 'a', format: 'png' }] });
+    assert.equal(await code(image.run(dflt, rt())), 'INPUT_TOO_LARGE');
+    const bad = imageSpec(src, { operations: [{ name: 'a', format: 'png' }] });
+    bad.inputs[0].maxBytes = -1;
+    assert.equal(await code(image.run(bad, rt())), 'INVALID_SPEC');
+  } finally {
+    STAGE_LIMITS.maxInputBytes = saved;
+  }
+  assert.equal(STAGE_LIMITS.maxInputBytes, 256 * 1024 * 1024);
+});
+
+test('input: an http(s) input whose content-length is over the limit is refused before the body is read', async () => {
+  const work = await freshWork();
+  const srv = await serve([Buffer.alloc(1000, 1)], { declare: true });
+  try {
+    const err = await errorOf(stageInput({ name: 'source', uri: srv.url, maxBytes: 100 }, rt({ workDir: work })));
+    assert.equal(err.code, 'INPUT_TOO_LARGE');
+    await assert.rejects(stat(join(work, 'in', 'source', 'file.png')), { code: 'ENOENT' });
+  } finally {
+    await srv.close();
+  }
+});
+
+test('input: an http(s) body that streams past the limit is stopped, and the partial file is deleted', async () => {
+  const work = await freshWork();
+  const srv = await serve([Buffer.alloc(80, 1), Buffer.alloc(80, 2)]);
+  try {
+    const err = await errorOf(stageInput({ name: 'source', uri: srv.url, maxBytes: 100 }, rt({ workDir: work })));
+    assert.equal(err.code, 'INPUT_TOO_LARGE');
+    await assert.rejects(stat(join(work, 'in', 'source', 'file.png')), { code: 'ENOENT' });
+  } finally {
+    await srv.close();
+  }
+});
+
+test('input: an http(s) body within the limit is staged as before', async () => {
+  const work = await freshWork();
+  const srv = await serve([Buffer.alloc(40, 1), Buffer.alloc(40, 2)]);
+  try {
+    const path = await stageInput({ name: 'source', uri: srv.url, maxBytes: 100 }, rt({ workDir: work }));
+    assert.equal((await stat(path)).size, 80);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('input: an s3 object over the limit is deleted after the download and refused', async () => {
+  const work = await freshWork();
+  const s3 = { getFile: async (_bucket, _key, dest) => writeFile(dest, Buffer.alloc(500, 1)) };
+  const input = { name: 'source', uri: 's3://bucket/a.png', maxBytes: 100 };
+  const err = await errorOf(stageInput(input, rt({ workDir: work, s3 })));
+  assert.equal(err.code, 'INPUT_TOO_LARGE');
+  await assert.rejects(stat(join(work, 'in', 'source', 'file.png')), { code: 'ENOENT' });
+});
+
+test('input: a file: input over the limit is refused by its size on disk', async () => {
+  const src = await redPng();
+  const err = await errorOf(stageInput({ name: 'source', uri: uri(src), maxBytes: 10 }, rt()));
+  assert.equal(err.code, 'INPUT_TOO_LARGE');
+});
+
+test('output: maxBytes is capped at 64 MiB for inline outputs and 1 GiB for others; a larger value is INVALID_SPEC', async () => {
+  const MiB = 1024 * 1024;
+  assert.equal(outputLimit({ name: 'a', uri: 'inline:', maxBytes: 64 * MiB }), 64 * MiB);
+  assert.throws(() => outputLimit({ name: 'a', uri: 'inline:', maxBytes: 64 * MiB + 1 }), err => err.code === 'INVALID_SPEC');
+  assert.equal(outputLimit({ name: 'a', uri: 'file:///tmp/a.png', maxBytes: 512 * MiB }), 512 * MiB);
+  assert.throws(() => outputLimit({ name: 'a', uri: 'file:///tmp/a.png', maxBytes: 1024 * MiB + 1 }), err => err.code === 'INVALID_SPEC');
+  assert.equal(outputLimit({ name: 'a', uri: 'inline:' }), 8 * MiB);
+  // Refused before any work is done.
+  const src = await redPng();
+  const spec = imageSpec(src, { operations: [{ name: 'thumb', format: 'png' }] }, [{ name: 'thumb', uri: 'inline:', maxBytes: 65 * MiB }]);
+  assert.equal(await code(image.run(spec, rt())), 'INVALID_SPEC');
+});
+
+test('pdf: a page that would render above the pixel limit is refused with PAGE_TOO_LARGE (422), with the largest dpi that fits', { skip: !hasPoppler && 'poppler-utils is not installed' }, async () => {
+  assert.equal(PDF_LIMITS.maxPixels, 40_000_000);
+  const src = await pdfFile(1, 'huge-page.pdf', [14400, 14400]);
+  const err = await errorOf(pdf.run({ id: 'big', kind: 'batch', type: 'pdf', inputs: [{ name: 'document', uri: uri(src) }], pdf: { op: 'renderPage', page: 1, dpi: 600 } }, rt()));
+  assert.equal(err.code, 'PAGE_TOO_LARGE');
+  assert.equal(err.status, 422);
+  assert.match(err.message, /largest dpi that fits this page is 31/);
+  assert.equal(err.details.maxDpi, 31);
+});
+
+/** The [r, g, b] of one pixel of an encoded image. */
+async function pixel(buf, x, y) {
+  const { data } = await (await sharp())(buf).extract({ left: x, top: y, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true });
+  return [data[0], data[1], data[2]];
+}
+
+test('input: findInput returns a named input; a stdin job without one reads rt.stdinPath', async () => {
+  const src = await redPng('stdin-lookup.png');
+  const spec = { id: 'lookup', kind: 'batch', type: 'image', inputs: [{ name: 'other', uri: uri(src) }] };
+  assert.equal(findInput(spec, 'other').name, 'other');
+  assert.throws(() => findInput(spec, 'source', { stdinPath: src }), { code: 'INVALID_SPEC' });
+  const stdinSpec = { ...spec, inputs: [], stdin: true };
+  assert.equal(findInput(stdinSpec, 'source', { stdinPath: src }).uri, uri(src));
+  assert.throws(() => findInput(stdinSpec, 'source', {}), { code: 'INVALID_SPEC' });
+  assert.throws(() => findInput({ ...stdinSpec, stdin: false }, 'source', { stdinPath: src }), { code: 'INVALID_SPEC' });
+});
+
+test('image: a job with stdin and no inputs reads the stdin file', async () => {
+  const src = await redPng('stdin-image.png');
+  const spec = { id: 'stdin-img', kind: 'batch', type: 'image', stdin: true, inputs: [], image: { operations: [{ name: 'thumb', resize: { width: 40, fit: 'inside' }, format: 'png' }] } };
+  const res = await image.run(spec, rt({ stdinPath: src }));
+  assert.equal(res.outputs[0].width, 40);
+  assert.equal(res.outputs[0].height, 20);
+});
+
+test('image: stdin input is still subject to the input size limit', async () => {
+  const src = await redPng('stdin-big.png');
+  const saved = STAGE_LIMITS.maxInputBytes;
+  STAGE_LIMITS.maxInputBytes = 100;
+  try {
+    const spec = { id: 'stdin-big', kind: 'batch', type: 'image', stdin: true, inputs: [], image: { operations: [{ name: 'a', format: 'png' }] } };
+    const err = await errorOf(image.run(spec, rt({ stdinPath: src })));
+    assert.equal(err.code, 'INPUT_TOO_LARGE');
+    assert.equal(err.status, 413);
+  } finally {
+    STAGE_LIMITS.maxInputBytes = saved;
+  }
+});
+
+test('image: analysis-only job (no operations) returns just the analysis output', async () => {
+  const src = await redPng('analysis-only.png');
+  const res = await image.run(imageSpec(src, { analysis: ['metadata', 'dominantColor'] }), rt());
+  assert.equal(res.outputs.length, 1);
+  assert.equal(res.outputs[0].name, 'analysis');
+  assert.equal(res.outputs[0].data.metadata.width, 400);
+  assert.ok(res.outputs[0].data.dominantColor.r > 200);
+  const empty = await errorOf(image.run(imageSpec(src, { operations: [], analysis: [] }), rt()));
+  assert.equal(empty.code, 'INVALID_SPEC');
+});
+
+test('image: resize.background fills the letterbox of a contain resize', async () => {
+  const src = await redPng('letterbox.png');
+  const cfg = { operations: [{ name: 'box', resize: { width: 100, height: 100, fit: 'contain', background: { r: 0, g: 0, b: 255, alpha: 1 } }, format: 'png' }] };
+  const res = await image.run(imageSpec(src, cfg), rt());
+  assert.equal(res.outputs[0].width, 100);
+  assert.equal(res.outputs[0].height, 100);
+  const buf = Buffer.from(res.outputs[0].base64, 'base64');
+  assert.deepEqual(await pixel(buf, 50, 5), [0, 0, 255], 'top band is the background');
+  assert.deepEqual(await pixel(buf, 50, 50), [255, 0, 0], 'centre is the image');
+});
+
+test('image: an invalid resize.background is INVALID_SPEC', async () => {
+  const src = await redPng();
+  const bad = [
+    { r: 0, g: 0 },
+    { r: 256, g: 0, b: 0 },
+    { r: 0.5, g: 0, b: 0 },
+    { r: 0, g: 0, b: 0, alpha: 2 },
+    { r: 0, g: 0, b: 0, alpha: 'half' },
+    'black',
+  ];
+  for (const background of bad) {
+    const cfg = { operations: [{ name: 'a', resize: { width: 10, fit: 'contain', background }, format: 'png' }] };
+    assert.equal(await code(image.run(imageSpec(src, cfg), rt())), 'INVALID_SPEC', JSON.stringify(background));
+  }
 });

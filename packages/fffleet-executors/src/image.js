@@ -1,13 +1,15 @@
 // Image executor (job type "image"): resizes and converts one input into one output per operation.
 //
 // Spec:
-//   inputs:   [{ name: "source", uri }]                    file:, http(s):, or s3:
+//   inputs:   [{ name: "source", uri }]                    file:, http(s):, or s3:. May be empty when spec.stdin is
+//                                                          true: the input is then the job's stdin (isolated runs only)
 //   image:    {
 //     input?: "source",                                     input name (default "source")
 //     density?: 72..1200,                                   for vector input (SVG), default 300
-//     operations: [{
+//     operations?: [{                                       may be empty or missing when analysis is asked for
 //       name: "thumb",                                      output name (1-64 of [A-Za-z0-9_-])
-//       resize?: { width?, height?, fit?: "cover"|"contain"|"fill"|"inside"|"outside", withoutEnlargement?: bool },
+//       resize?: { width?, height?, fit?: "cover"|"contain"|"fill"|"inside"|"outside", withoutEnlargement?: bool,
+//                  background?: { r, g, b, alpha? } },      background: r/g/b 0-255, alpha 0-1 (default 1), for letterboxing
 //       format: "webp" | "png" | "jpeg" | "avif",
 //       quality?: 1..100                                    default 80 (not for png)
 //     }],
@@ -19,9 +21,10 @@
 // carry base64. Limits (LIMITS below): input pixels, operations per job, output bytes per operation.
 //
 // sharp is imported inside run(), so the worker process that only dispatches jobs never loads it.
-import { ExecutorError, checkName, deliver, findInput, intIn, outputFor, stageInput } from './stage.js';
+import { ExecutorError, LIMITS as STAGE_LIMITS, checkName, checkOutputLimits, deliver, findInput, intIn, outputFor, stageInput } from './stage.js';
 
 export const LIMITS = {
+  ...STAGE_LIMITS,             // maxInputBytes, maxInlineOutputBytes, maxOutputBytes
   maxPixels: 40_000_000,       // sharp limitInputPixels: larger inputs are refused before decoding
   maxOperations: 16,
   maxDimension: 10_000,
@@ -35,12 +38,26 @@ const FORMATS = {
 };
 const FITS = new Set(['cover', 'contain', 'fill', 'inside', 'outside']);
 
+/** A resize background: r, g, b integers 0-255 and alpha 0-1 (default 1). */
+function parseBackground(b, name) {
+  const bad = `operation "${name}": resize.background must be { r, g, b } with integers 0-255, and alpha from 0 to 1`;
+  if (!b || typeof b !== 'object' || Array.isArray(b)) throw new ExecutorError('INVALID_SPEC', bad);
+  for (const k of ['r', 'g', 'b']) if (!Number.isInteger(b[k]) || b[k] < 0 || b[k] > 255) throw new ExecutorError('INVALID_SPEC', bad);
+  const alpha = b.alpha ?? 1;
+  if (typeof alpha !== 'number' || !(alpha >= 0 && alpha <= 1)) throw new ExecutorError('INVALID_SPEC', bad);
+  return { r: b.r, g: b.g, b: b.b, alpha };
+}
+
 /** Checks the job's image section and returns it in a normalised form. */
 export function parseImageSpec(spec) {
   const cfg = spec.image;
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new ExecutorError('INVALID_SPEC', 'an image job needs an "image" object');
-  const ops = Array.isArray(cfg.operations) ? cfg.operations : null;
-  if (!ops || ops.length === 0) throw new ExecutorError('INVALID_SPEC', 'image.operations must be a non-empty list');
+  const analysis = Array.isArray(cfg.analysis) ? cfg.analysis : [];
+  if (cfg.operations !== undefined && cfg.operations !== null && !Array.isArray(cfg.operations)) {
+    throw new ExecutorError('INVALID_SPEC', 'image.operations must be a list');
+  }
+  const ops = cfg.operations ?? [];
+  if (ops.length === 0 && analysis.length === 0) throw new ExecutorError('INVALID_SPEC', 'an image job needs operations, analysis, or both');
   if (ops.length > LIMITS.maxOperations) throw new ExecutorError('INVALID_SPEC', `at most ${LIMITS.maxOperations} operations per job`);
   const seen = new Set();
   const operations = ops.map((op, i) => {
@@ -63,11 +80,11 @@ export function parseImageSpec(spec) {
         height: intIn(r.height, 1, LIMITS.maxDimension, undefined, `operation "${name}" height`),
         fit,
         withoutEnlargement: r.withoutEnlargement === true,
+        ...(r.background !== undefined ? { background: parseBackground(r.background, name) } : {}),
       };
     }
     return { name, format, quality, resize };
   });
-  const analysis = Array.isArray(cfg.analysis) ? cfg.analysis : [];
   for (const a of analysis) if (a !== 'metadata' && a !== 'dominantColor') throw new ExecutorError('INVALID_SPEC', `unknown analysis "${a}"`);
   return {
     input: typeof cfg.input === 'string' ? cfg.input : 'source',
@@ -79,9 +96,10 @@ export function parseImageSpec(spec) {
 
 async function run(spec, rt) {
   const cfg = parseImageSpec(spec);
-  const input = findInput(spec, cfg.input);
-  // Check the outputs' names before any work is done.
+  const input = findInput(spec, cfg.input, rt);
+  // Check the outputs' names and limits before any work is done.
   for (const op of cfg.operations) outputFor(spec, op.name);
+  checkOutputLimits(spec);
   const path = await stageInput(input, rt);
   const { default: sharp } = await import('sharp');
   const open = () => sharp(path, { limitInputPixels: LIMITS.maxPixels, density: cfg.density, failOn: 'error' });

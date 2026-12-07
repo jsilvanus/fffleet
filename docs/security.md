@@ -68,7 +68,8 @@ An executor with `isolate: true` (`fffleet/src/isolate.js`) runs each job in a f
 - **Memory:** the child's V8 heap is limited by `memoryMb` (default 512). Native memory, such as libvips buffers or poppler, is not counted by V8: set container limits for that.
 - **Cancel and timeout** send the child an abort over IPC. A child still alive after 5 seconds is killed with SIGKILL. A job that has no `timeoutMs` in its spec can have an executor default `timeoutMs`.
 - **Not shared with the parent:** the input cache (two processes must not share its index), and any function object. The module must be loaded by file URL in the child, so only executors exported from a module can be isolated.
-- **The child's environment** is the worker's environment. Secrets in `spec.redact` are removed from stderr tails.
+- **The child's environment is reduced.** The child gets only the system variables a program needs (`PATH`, `HOME`, `LANG`, `LC_*`, `TZ`, `TMPDIR`/`TMP`/`TEMP`, the Windows system paths, `NODE_ENV`), `VIPS_*` tuning, and the names listed in the descriptor's `env` array. Worker tokens (`FFFLEET_TOKEN`, `FFFLEET_WORKER_TOKEN`, `FFFLEET_ENROLL_TOKEN`), cloud keys (`AWS_*`) and OIDC client secrets stay in the parent. Images and PDFs are parsed by native code, so this keeps a parser bug from reading them. Add a name to `env` only when the executor needs it. Secrets in `spec.redact` are removed from stderr tails.
+- **The child stops with its worker.** If the worker's IPC channel closes, the child aborts its job and exits within 2 seconds.
 
 ## Tunnel workers
 
@@ -82,6 +83,7 @@ A tunnel worker reaches the orchestrator through an `ssh -R` forward to an sshd 
 - **Revocation is permanent until an operator forgets the id.** The shared enrolment token cannot re-enrol a revoked id, nor take over an id that is registered as a non-tunnel worker or run by the autoscaler, and one public key can serve one enrolment only. A compromised worker therefore cannot undo its own revocation or move onto another worker's port. Forgetting a revoked id is an admin action (`tunnels forget`), and only after the port hold has passed, so the reaper still sees the port while a session may be live.
 - **Keys expire.** Keys have a lifetime (`FFFLEET_TUNNEL_KEY_TTL`, default 7 days) and are rotated at half of it. A key that is not rotated stops working on its own.
 - **A compromised worker can still run jobs** for whoever sends them to it. The existing trust model applies: use `placement` and `requires` so untrusted jobs do not land on LAN workers.
+- **A job can read the tunnel worker's state directory.** Jobs read and write files as the worker's user, and nothing stops a job from opening `FFFLEET_STATE_DIR`. That directory holds the worker secret (`tunnel.json`) and the ssh private key. Anyone who can submit a job to a tunnel worker can therefore take its secret and key. Route only jobs from trusted apps to tunnel workers, with `placement` and `requires` (for example a capability that only tunnel workers advertise), and keep `FFFLEET_STATE_DIR` readable only by the worker user. Do not give an untrusted app a `requires` that matches a tunnel worker.
 - **Scope of the sshd host.** The sshd host holds no job data and no keys except its tunnel token. Do not give it database access or the orchestrator's signing key.
 
 The sshd host's token (`FFFLEET_TUNNEL_TOKEN`), the enrolment token and the worker secrets are secrets: rotate them when someone leaves or a machine is lost, and never reuse job, worker or admin tokens for them.

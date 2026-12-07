@@ -34,11 +34,15 @@ await fleet.submit({
 ```
 
 - `resize.fit`: `cover` (default), `contain`, `fill`, `inside`, `outside`. `withoutEnlargement` keeps smaller sources at their size.
+- `resize.background`: `{ r, g, b, alpha? }` (r, g, b integers 0-255, alpha 0-1, default 1) fills the letterbox of a `contain` resize, for example a transparent square logo on a white square.
+- `operations` may be left out or empty when `analysis` is asked for: the job then returns only the `analysis` output.
 - `density` (72–1200, default 300) applies to vector input such as SVG.
 - Each operation gives an output with `width`, `height`, `format` and `size`. Inline outputs carry `base64`.
 - `analysis` adds an inline `analysis` output with JSON: `metadata` (width, height, format, hasAlpha, pages) and `dominantColor` (`{ r, g, b, hex }`).
 
-Limits: 40 megapixels of input (`limitInputPixels`), 16 operations per job, 10 000 pixels per side, 8 MiB per output unless the output sets `maxBytes`. The values are in `LIMITS` in `src/image.js`.
+**Image over stdin.** A job with `stdin: true` and no input named `source` reads its image from stdin: send the bytes through the job API (`POST /v1/jobs/:id/stdin`, or `job.write()` and `job.endStdin()` in the client) and the job starts once stdin is closed. This works on isolated runs only (the image and pdf executors are always isolated). The stdin is capped at `maxStdinBytes` on the executor descriptor (default 256 MiB); over the cap the job fails with `INPUT_TOO_LARGE` (413). The executor reads it as an input, so `maxInputBytes` applies too.
+
+Limits: 40 megapixels of input (`limitInputPixels`), 16 operations per job, 10 000 pixels per side, 8 MiB per output unless the output sets `maxBytes` (at most 64 MiB for `inline:` outputs and 1 GiB for others). Inputs are capped at 256 MiB (`LIMITS.maxInputBytes`); an input may set a lower `maxBytes`, never a higher one. Refused inputs fail with `INPUT_TOO_LARGE` (413). The values are in `LIMITS` in `src/image.js` and `src/stage.js`.
 
 ## PDF job
 
@@ -50,7 +54,7 @@ await fleet.submit({ kind: 'batch', type: 'pdf', inputs: [{ name: 'document', ur
 // result: outputs[0] is "page", image/png
 ```
 
-`dpi` is 36–600 (default 150); `page` starts at 1. `pdfinfo` has a 15 s limit and `pdftoppm` 60 s. A missing tool fails with `TOOL_MISSING`.
+`dpi` is 36–600 (default 150); `page` starts at 1. `pdfinfo` has a 15 s limit and `pdftoppm` 60 s. A missing tool fails with `TOOL_MISSING`. A page that would render above 40 megapixels at the requested dpi fails with `PAGE_TOO_LARGE` (422), and the error names the largest dpi that fits that page.
 
 ## Application-specific parts stay in the application
 

@@ -225,6 +225,11 @@ export interface ExecutorRuntime {
   ffmpegPath?: string;
   fetch?: typeof fetch;
   s3?: S3Client | null;
+  /**
+   * Isolated executors only: when the spec has stdin: true, the file holding the job's whole stdin, set once it
+   * is closed. Undefined otherwise.
+   */
+  stdinPath?: string;
 }
 
 export interface ExecutorResult {
@@ -246,6 +251,8 @@ export interface IsolatedExecutor {
   timeoutMs?: number;
   /** V8 heap limit of the child, in MB (default 512, at least 16). */
   memoryMb?: number;
+  /** Byte cap of a job's stdin when the spec has stdin: true (default 256 MiB). Over it the job fails with INPUT_TOO_LARGE. */
+  maxStdinBytes?: number;
   /** The in-process function, kept for reference; the child calls its own copy. */
   run?: Executor;
 }
