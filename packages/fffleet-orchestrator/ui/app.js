@@ -263,5 +263,27 @@ function enterDashboard() {
   poll();
 }
 
+// After an OIDC login the orchestrator redirects here with the token (or an error) in the URL fragment.
+// The fragment is removed at once, so the token is not left in the address bar or history.
+const fragment = new URLSearchParams(location.hash.slice(1));
+if (fragment.get('token')) {
+  writeToken(fragment.get('token'));
+  history.replaceState(null, '', location.pathname + location.search);
+} else if (fragment.get('oidc_error')) {
+  $('login-error').textContent = `SSO login failed (${fragment.get('oidc_error')}).`;
+  history.replaceState(null, '', location.pathname + location.search);
+}
+
+// The SSO button shows only when the orchestrator has OIDC login configured.
+fetch(api('/v1/auth/methods'))
+  .then(res => (res.ok ? res.json() : {}))
+  .then(methods => {
+    if (methods.oidc) {
+      $('sso-login').href = api('/v1/auth/oidc/login');
+      $('sso-login').hidden = false;
+    }
+  })
+  .catch(() => {});
+
 show(token ? 'dashboard' : 'login');
 if (token) poll();

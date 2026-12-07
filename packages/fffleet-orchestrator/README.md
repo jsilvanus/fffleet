@@ -56,6 +56,37 @@ License: EUPL-1.2
 
 The orchestrator serves a small dashboard at `/ui/` (set `ui: false` in the library options to turn it off). It has no build step and no data of its own: the page asks you to log in with a client that has the `admin` scope, gets a token from `POST /v1/auth/token`, and then polls `GET /v1/workers` and `GET /v1/jobs` once a second. It shows the number of nodes (distinct worker hosts), workers, slots in use, running and queued jobs, the worker kinds (batch, stream) and pools, and the running jobs. Below that, a **Worker tunnels** table lists the tunnel enrolments from `GET /v1/tunnels` (worker id, port, status connected/offline/revoked, key expiry, key fingerprint) with a Revoke button. Revoking is two clicks and calls `POST /v1/tunnels/{id}/revoke`, which drops the worker from the pool as `WORKER_REVOKED`. Key rotation is not on the page: `rotate-key` needs the worker's own secret, not an admin token. The token is kept in `sessionStorage` only, so it ends with the tab.
 
+## Dashboard login (OIDC)
+
+Optional. Set `FFFLEET_LOGIN_OIDC_ISSUER` and the dashboard shows a "Log in with SSO" link next to the client login. The orchestrator runs the authorization code flow with PKCE against any OpenID Connect issuer (discovery at `<issuer>/.well-known/openid-configuration`), checks the ID token (RS256 or EdDSA, `iss`, `aud` = the client id, `exp`, `nonce`), reads the groups claim and mints its own short-lived token. Its scopes are the mapped groups, so a user without a mapped group gets no token.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FFFLEET_LOGIN_OIDC_ISSUER` | | Exact `iss` of the issuer. Setting it turns login on. |
+| `FFFLEET_LOGIN_OIDC_CLIENT_ID`, `FFFLEET_LOGIN_OIDC_CLIENT_SECRET` | | Registered client. Required with the issuer. |
+| `FFFLEET_LOGIN_OIDC_REDIRECT_URI` | | This orchestrator's callback, e.g. `https://host/fleet/v1/auth/oidc/callback`. Register it with the client. |
+| `FFFLEET_LOGIN_OIDC_GROUP_MAP` | | Required. `group=scope` pairs, e.g. `fleet-admins=admin,fleet-viewers=metrics`. Scopes: `jobs`, `metrics`, `admin`, `worker`, `dispatch`, `tunnel`. |
+| `FFFLEET_LOGIN_OIDC_UI_URL` | derived from the redirect URI | Where the browser lands after login (the token is in the URL fragment, never sent to the server). |
+| `FFFLEET_LOGIN_OIDC_SCOPES` | `openid profile` | Must include `openid`. Add a scope if the issuer puts groups behind one. |
+| `FFFLEET_LOGIN_OIDC_GROUPS_CLAIM` | `groups` | ID-token claim holding the groups (an array or a string). |
+| `FFFLEET_LOGIN_OIDC_TOKEN_AUTH` | `basic` | `basic` (client_secret_basic) or `post` (client_secret_post). |
+
+Tokens last one hour (`FFFLEET_TOKEN_TTL_SECONDS`); group changes take effect at the next login. Logins that are started and not finished expire after ten minutes.
+
+## Discovery self-registration
+
+Optional. Set `FFFLEET_DISCOVERY_URL` and the orchestrator PUTs its service entry to `<url>/api/v1/discovery/services/<id>` at start and every `FFFLEET_DISCOVERY_REFRESH` (default 30m), authenticating with the OIDC client's credentials (HTTP Basic). Failures are logged and never stop the orchestrator.
+
+| Variable | Meaning |
+|---|---|
+| `FFFLEET_DISCOVERY_URL` | Catalogue origin. Setting it turns registration on. |
+| `FFFLEET_DISCOVERY_SERVICE_ID`, `FFFLEET_DISCOVERY_NAME`, `FFFLEET_DISCOVERY_TYPE`, `FFFLEET_DISCOVERY_VENUE`, `FFFLEET_DISCOVERY_ENDPOINT_URL` | Service entry. Id `[a-z0-9_-]{1,64}`, type and venue `[a-z0-9_-]{1,32}`. |
+| `FFFLEET_DISCOVERY_CAPABILITIES` | Comma-separated. Default `job_submit`. |
+| `FFFLEET_DISCOVERY_CLIENT_ID`, `FFFLEET_DISCOVERY_CLIENT_SECRET` | Default: the OIDC login client. |
+| `FFFLEET_DISCOVERY_REFRESH` | Refresh interval, e.g. `30m`. |
+
+The catalogue must allow the client to self-register: its client metadata needs `allow_discovery_registration: true`. Without it the catalogue answers 403.
+
 ## Placement rules
 
 Callers need not set `workerPreference` on every job: the config file's `placement` list orders workers by job `type`,
