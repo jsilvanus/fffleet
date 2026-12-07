@@ -1,6 +1,7 @@
 // Child side of isolated executors (see isolate.js). Started with fork(); talks to the parent over IPC only.
 //
-// Parent -> child: { t: 'start', type, module, spec, workDir, ffmpegPath, s3 } once, then { t: 'abort', code, message }.
+// Parent -> child: { t: 'start', type, module, spec, workDir, ffmpegPath, s3, stdinPath } once, then { t: 'abort', code, message }.
+//                  stdinPath is set when spec.stdin is true: the file holding the job's whole stdin (see isolate.js).
 // Child -> parent: { t: 'state' | 'progress' | 'transfer' | 'stderr' }, then exactly one of
 //                  { t: 'done', result } or { t: 'error', code, message, status, details }.
 import { FleetError } from './job-record.js';
@@ -25,6 +26,8 @@ process.on('message', async msg => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.t === 'abort') {
     controller.abort(new FleetError(msg.code || 'CANCELLED', msg.message || 'cancelled'));
+    // Aborted before the start message (the job was still waiting for its stdin): there is no run to finish.
+    if (!started) process.exit(0);
     return;
   }
   if (msg.t !== 'start' || started) return;
@@ -37,6 +40,7 @@ async function run(msg) {
     workDir: msg.workDir,
     signal: controller.signal,
     ffmpegPath: msg.ffmpegPath ?? undefined,
+    stdinPath: msg.stdinPath ?? undefined,
     s3: msg.s3 ? createS3Client(msg.s3) : null,
     cache: null,
     setState: state => send({ t: 'state', state }),

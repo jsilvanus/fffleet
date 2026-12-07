@@ -41,12 +41,16 @@ function manager(extra = {}, opts = {}) {
       'iso-hang': { isolate: true, module: fixture('hang') },
       'iso-hungry': { isolate: true, module: fixture('hungry'), memoryMb: 32 },
       'iso-env': { isolate: true, module: fixture('env') },
+      'iso-stdin': { isolate: true, module: fixture('stdin') },
+      'iso-stdin-small': { isolate: true, module: fixture('stdin'), maxStdinBytes: 8 },
       ...extra,
     },
     ...opts,
   });
 }
 
+// Well under the kill grace period (KILL_GRACE_MS in isolate.js), so an exit that needed the SIGKILL fails the test.
+const KILL_WAIT_MS = 4000;
 const isoSpec = (id, type, extra = {}) => ({ ...fakeSpec(id, extra), type });
 // Submits and returns the job's event collector.
 const run = (m, spec) => { m.submit(spec); return collect(m, spec.id); };
@@ -162,4 +166,50 @@ test('a descriptor without a module, or with a relative path, is refused', () =>
   assert.throws(() => new JobManager({ executors: { x: { isolate: true, module: './rel.js' } } }), /file: URL/);
   assert.throws(() => new JobManager({ executors: { x: { isolate: true, module: fixture('ok'), memoryMb: 1 } } }), /memoryMb/);
   assert.throws(() => new JobManager({ executors: { x: { isolate: true, module: fixture('ok'), env: ['bad name'] } } }), /env must be/);
+});
+
+test('spec.stdin: the writes land in a file, and the child starts only after stdin is closed', async () => {
+  const m = manager();
+  m.submit({ ...isoSpec('stdin-ok', 'iso-stdin'), stdin: true });
+  const { done } = collect(m, 'stdin-ok');
+  await until(() => m.get('stdin-ok')?.state === 'running', { message: 'the job to run' });
+  assert.deepEqual(await m.writeStdin('stdin-ok', Buffer.from('hello ')), { bytes: 6 });
+  await m.writeStdin('stdin-ok', Buffer.from('world'));
+  await m.closeStdin('stdin-ok');
+  const last = (await done).at(-1);
+  assert.equal(last.state, 'succeeded', JSON.stringify(last.error));
+  assert.equal(last.outputs[0].bytes, 11);
+  assert.equal(last.outputs[0].text, 'hello world');
+  await m.close();
+});
+
+test('spec.stdin: input over maxStdinBytes fails the job with INPUT_TOO_LARGE (413)', async () => {
+  const m = manager();
+  m.submit({ ...isoSpec('stdin-big', 'iso-stdin-small'), stdin: true });
+  const { done } = collect(m, 'stdin-big');
+  await until(() => m.get('stdin-big')?.state === 'running', { message: 'the job to run' });
+  await assert.rejects(m.writeStdin('stdin-big', Buffer.alloc(10)), { code: 'INPUT_TOO_LARGE' });
+  const last = (await done).at(-1);
+  assert.equal(last.state, 'failed');
+  assert.equal(last.error.code, 'INPUT_TOO_LARGE');
+  await m.close();
+});
+
+test('spec.stdin: cancelling a job that is still waiting for its stdin ends it and its child exits at once', async () => {
+  const m = manager();
+  m.submit({ ...isoSpec('stdin-cancel', 'iso-stdin'), stdin: true });
+  const { done } = collect(m, 'stdin-cancel');
+  await until(() => m.get('stdin-cancel')?.state === 'running', { message: 'the job to run' });
+  const pid = m.jobs.get('stdin-cancel').run.pid;
+  await m.writeStdin('stdin-cancel', Buffer.from('partial'));
+  const started = Date.now();
+  m.cancel('stdin-cancel');
+  assert.equal((await done).at(-1).state, 'cancelled');
+  await until(() => !alive(pid), { message: 'child to exit' });
+  assert.ok(Date.now() - started < KILL_WAIT_MS, 'the child must exit on the abort, not on the kill grace period');
+  await m.close();
+});
+
+test('a descriptor maxStdinBytes must be a positive integer', () => {
+  assert.throws(() => new JobManager({ executors: { x: { isolate: true, module: fixture('ok'), maxStdinBytes: 0 } } }), /maxStdinBytes/);
 });

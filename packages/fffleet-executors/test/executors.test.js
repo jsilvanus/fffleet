@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import executorsDefault, { image, pdf } from '../src/index.js';
 import { LIMITS, parseImageSpec } from '../src/image.js';
-import { LIMITS as STAGE_LIMITS, outputLimit, stageInput } from '../src/stage.js';
+import { LIMITS as STAGE_LIMITS, findInput, outputLimit, stageInput } from '../src/stage.js';
 import { PDF_LIMITS } from '../src/pdf.js';
 
 const exec = promisify(execFile);
@@ -344,4 +344,81 @@ test('pdf: a page that would render above the pixel limit is refused with PAGE_T
   assert.equal(err.status, 422);
   assert.match(err.message, /largest dpi that fits this page is 31/);
   assert.equal(err.details.maxDpi, 31);
+});
+
+/** The [r, g, b] of one pixel of an encoded image. */
+async function pixel(buf, x, y) {
+  const { data } = await (await sharp())(buf).extract({ left: x, top: y, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true });
+  return [data[0], data[1], data[2]];
+}
+
+test('input: findInput returns a named input; a stdin job without one reads rt.stdinPath', async () => {
+  const src = await redPng('stdin-lookup.png');
+  const spec = { id: 'lookup', kind: 'batch', type: 'image', inputs: [{ name: 'other', uri: uri(src) }] };
+  assert.equal(findInput(spec, 'other').name, 'other');
+  assert.throws(() => findInput(spec, 'source', { stdinPath: src }), { code: 'INVALID_SPEC' });
+  const stdinSpec = { ...spec, inputs: [], stdin: true };
+  assert.equal(findInput(stdinSpec, 'source', { stdinPath: src }).uri, uri(src));
+  assert.throws(() => findInput(stdinSpec, 'source', {}), { code: 'INVALID_SPEC' });
+  assert.throws(() => findInput({ ...stdinSpec, stdin: false }, 'source', { stdinPath: src }), { code: 'INVALID_SPEC' });
+});
+
+test('image: a job with stdin and no inputs reads the stdin file', async () => {
+  const src = await redPng('stdin-image.png');
+  const spec = { id: 'stdin-img', kind: 'batch', type: 'image', stdin: true, inputs: [], image: { operations: [{ name: 'thumb', resize: { width: 40, fit: 'inside' }, format: 'png' }] } };
+  const res = await image.run(spec, rt({ stdinPath: src }));
+  assert.equal(res.outputs[0].width, 40);
+  assert.equal(res.outputs[0].height, 20);
+});
+
+test('image: stdin input is still subject to the input size limit', async () => {
+  const src = await redPng('stdin-big.png');
+  const saved = STAGE_LIMITS.maxInputBytes;
+  STAGE_LIMITS.maxInputBytes = 100;
+  try {
+    const spec = { id: 'stdin-big', kind: 'batch', type: 'image', stdin: true, inputs: [], image: { operations: [{ name: 'a', format: 'png' }] } };
+    const err = await errorOf(image.run(spec, rt({ stdinPath: src })));
+    assert.equal(err.code, 'INPUT_TOO_LARGE');
+    assert.equal(err.status, 413);
+  } finally {
+    STAGE_LIMITS.maxInputBytes = saved;
+  }
+});
+
+test('image: analysis-only job (no operations) returns just the analysis output', async () => {
+  const src = await redPng('analysis-only.png');
+  const res = await image.run(imageSpec(src, { analysis: ['metadata', 'dominantColor'] }), rt());
+  assert.equal(res.outputs.length, 1);
+  assert.equal(res.outputs[0].name, 'analysis');
+  assert.equal(res.outputs[0].data.metadata.width, 400);
+  assert.ok(res.outputs[0].data.dominantColor.r > 200);
+  const empty = await errorOf(image.run(imageSpec(src, { operations: [], analysis: [] }), rt()));
+  assert.equal(empty.code, 'INVALID_SPEC');
+});
+
+test('image: resize.background fills the letterbox of a contain resize', async () => {
+  const src = await redPng('letterbox.png');
+  const cfg = { operations: [{ name: 'box', resize: { width: 100, height: 100, fit: 'contain', background: { r: 0, g: 0, b: 255, alpha: 1 } }, format: 'png' }] };
+  const res = await image.run(imageSpec(src, cfg), rt());
+  assert.equal(res.outputs[0].width, 100);
+  assert.equal(res.outputs[0].height, 100);
+  const buf = Buffer.from(res.outputs[0].base64, 'base64');
+  assert.deepEqual(await pixel(buf, 50, 5), [0, 0, 255], 'top band is the background');
+  assert.deepEqual(await pixel(buf, 50, 50), [255, 0, 0], 'centre is the image');
+});
+
+test('image: an invalid resize.background is INVALID_SPEC', async () => {
+  const src = await redPng();
+  const bad = [
+    { r: 0, g: 0 },
+    { r: 256, g: 0, b: 0 },
+    { r: 0.5, g: 0, b: 0 },
+    { r: 0, g: 0, b: 0, alpha: 2 },
+    { r: 0, g: 0, b: 0, alpha: 'half' },
+    'black',
+  ];
+  for (const background of bad) {
+    const cfg = { operations: [{ name: 'a', resize: { width: 10, fit: 'contain', background }, format: 'png' }] };
+    assert.equal(await code(image.run(imageSpec(src, cfg), rt())), 'INVALID_SPEC', JSON.stringify(background));
+  }
 });

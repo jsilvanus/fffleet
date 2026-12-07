@@ -75,7 +75,7 @@ function parsePdfSpec(spec) {
 
 async function run(spec, rt) {
   const cfg = parsePdfSpec(spec);
-  const input = findInput(spec, cfg.input);
+  const input = findInput(spec, cfg.input, rt);
   checkOutputLimits(spec);
   const path = await stageInput(input, rt);
 

@@ -6,10 +6,11 @@
 // (PUT). An output with no entry in spec.outputs is inline.
 import { createWriteStream } from 'node:fs';
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MiB = 1024 * 1024;
 export const DEFAULT_OUTPUT_MAX_BYTES = 8 * MiB;
@@ -42,11 +43,15 @@ export function parseS3(uri) {
   return { bucket: m[1], key: m[2] };
 }
 
-/** The input named `name` in spec.inputs. */
-export function findInput(spec, name) {
+/**
+ * The input named `name` in spec.inputs. A job with stdin: true and no input of that name reads its stdin instead:
+ * an isolated runner has written it to rt.stdinPath, and the pseudo input is that file (so maxInputBytes applies).
+ */
+export function findInput(spec, name, rt = {}) {
   const input = (spec.inputs ?? []).find(i => i.name === name);
-  if (!input) throw new ExecutorError('INVALID_SPEC', `no input named "${name}"`);
-  return input;
+  if (input) return input;
+  if (spec.stdin && rt.stdinPath && existsSync(rt.stdinPath)) return { name, uri: pathToFileURL(rt.stdinPath).href };
+  throw new ExecutorError('INVALID_SPEC', `no input named "${name}"`);
 }
 
 /** The byte limit for one input: LIMITS.maxInputBytes, lowered by the input's own maxBytes when that is smaller. */

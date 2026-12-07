@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createFleet } from 'fffleet';
 import { ORCHESTRATOR_BIN, WORKER_BIN, api, startBin, tempDir, waitFor } from '../helpers/index.js';
@@ -93,4 +93,31 @@ test('an invalid image spec fails its job with INVALID_SPEC and the worker keeps
   assert.equal(done.error.code, 'INVALID_SPEC');
   const ok = await fleet.submit({ id: 'img-e2e-after', kind: 'batch', type: 'image', inputs: [{ name: 'source', uri: pathToFileURL(png).href }], image: { operations: [{ name: 'a', format: 'png' }] } });
   assert.equal((await ok.done).state, 'succeeded');
+});
+
+test('an image job over stdin, through the worker, returns its WebP inline', async () => {
+  const job = await fleet.submit({
+    id: 'img-e2e-stdin',
+    kind: 'batch',
+    type: 'image',
+    stdin: true,
+    inputs: [],
+    image: { operations: [{ name: 'thumb', resize: { width: 60, fit: 'inside' }, format: 'webp' }] },
+  });
+  await waitFor(() => job.state === 'running', { message: 'the stdin job to run' });
+  await job.write(await readFile(png));
+  await job.endStdin();
+  const done = await job.done;
+  assert.equal(done.state, 'succeeded', JSON.stringify(done.error));
+  assert.equal(done.outputs[0].width, 60);
+  assert.equal(done.outputs[0].height, 30);
+  assert.ok(done.outputs[0].base64.length > 0);
+});
+
+test('an analysis-only image job returns the metadata and the worker keeps serving', async () => {
+  const job = await fleet.submit({ id: 'img-e2e-analysis', kind: 'batch', type: 'image', inputs: [{ name: 'source', uri: pathToFileURL(png).href }], image: { analysis: ['metadata'] } });
+  const done = await job.done;
+  assert.equal(done.state, 'succeeded', JSON.stringify(done.error));
+  assert.equal(done.outputs.length, 1);
+  assert.equal(done.outputs[0].data.metadata.width, 300);
 });
