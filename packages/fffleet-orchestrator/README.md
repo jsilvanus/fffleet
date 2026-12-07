@@ -61,3 +61,7 @@ The orchestrator serves a small dashboard at `/ui/` (set `ui: false` in the libr
 Callers need not set `workerPreference` on every job: the config file's `placement` list orders workers by job `type`,
 `kind`, `class` or required capability (first matching rule wins; `others: true` lets unlisted workers serve after the
 listed ones; a job's own `workerPreference` overrides). Deployment configs live in the piecosystem repository (`deploy/fleet-pi/`).
+
+## Dashboard behind a path prefix
+
+The dashboard (`/ui/`) calls the API relative to its own location, and its `/ui` redirect is relative. A reverse proxy can therefore serve the orchestrator under a prefix that it strips, for example `https://example.org/fleet/` to `http://orchestrator:5000/`: the page is `/fleet/ui/`, the API is `/fleet/v1/` and no setting is needed. The proxy must forward the whole prefixed tree, `/v1/` included.
