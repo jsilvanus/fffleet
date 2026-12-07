@@ -6,6 +6,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { backupState, restoreState, runStateCommand } from '../src/state-backup.js';
 
+// node:sqlite arrived in Node 22.13; on older Node these tests are skipped (the package needs 22.13 for a state file).
+const SQLITE = await import('node:sqlite').then(() => true, () => false);
+const t = (name, fn) => test(name, { skip: !SQLITE }, fn);
+
 let root;
 before(async () => {
   root = await mkdtemp(join(tmpdir(), 'fffleet-state-'));
@@ -37,7 +41,7 @@ const rows = async file => {
   }
 };
 
-test('a backup holds a consistent copy of the state, the clients file, and no key unless asked', async () => {
+t('a backup holds a consistent copy of the state, the clients file, and no key unless asked', async () => {
   const live = await liveDeployment('live1');
   const dir = join(root, 'bk1');
   try {
@@ -51,7 +55,7 @@ test('a backup holds a consistent copy of the state, the clients file, and no ke
   }
 });
 
-test('with withSigningKey the key is copied too; a backup never overwrites a directory', async () => {
+t('with withSigningKey the key is copied too; a backup never overwrites a directory', async () => {
   const live = await liveDeployment('live2');
   const dir = join(root, 'bk2');
   try {
@@ -63,7 +67,7 @@ test('with withSigningKey the key is copied too; a backup never overwrites a dir
   }
 });
 
-test('restore puts the state and clients back, leaves the key alone without the flag, and removes stale WAL files', async () => {
+t('restore puts the state and clients back, leaves the key alone without the flag, and removes stale WAL files', async () => {
   const live = await liveDeployment('live3');
   const dir = join(root, 'bk3');
   await backupState({ dir, stateFile: live.state, clientsFile: live.clients, signingKeyFile: live.key, withSigningKey: true });
@@ -95,7 +99,7 @@ test('restore puts the state and clients back, leaves the key alone without the 
   assert.equal(readFileSync(key, 'utf8'), 'PRIVATE KEY BYTES');
 });
 
-test('a damaged backup is refused before anything is replaced', async () => {
+t('a damaged backup is refused before anything is replaced', async () => {
   const live = await liveDeployment('live4');
   const dir = join(root, 'bk4');
   await backupState({ dir, stateFile: live.state, clientsFile: live.clients });
@@ -107,7 +111,7 @@ test('a damaged backup is refused before anything is replaced', async () => {
   assert.equal(existsSync(join(target, 'state.sqlite')), false);
 });
 
-test('the command line: usage errors exit 2, a backup and a restore exit 0', async () => {
+t('the command line: usage errors exit 2, a backup and a restore exit 0', async () => {
   const errs = [];
   assert.equal(await runStateCommand(['backup'], {}, () => {}, m => errs.push(m)), 2);
   assert.equal(await runStateCommand(['restore', 'x', '--bogus'], {}, () => {}, m => errs.push(m)), 2);
