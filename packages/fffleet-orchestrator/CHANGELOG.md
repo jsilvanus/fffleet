@@ -1,5 +1,42 @@
 # fffleet-orchestrator
 
+## 2.11.0
+
+### Minor Changes
+
+- 2cfb221: Worker tunnels, part 6: a pool can set `tunnel: true`. Its instances enrol with their join secret instead of the shared enrol token, so no key or token is put in cloud-init, and the enrolment is revoked when the instance is removed. Revoked tunnel ports are released after 10 minutes so autoscaled churn does not exhaust the tunnel port range. The worker image now includes `openssh-client`.
+- 60ea465: New package `fffleet-executors` (P11): isolated `image` executor (sharp: resize and convert to WebP, PNG, JPEG or AVIF, one output per operation, metadata and dominant colour analysis) and `pdf` executor (poppler: page count and page render to PNG). Load with `FFFLEET_EXECUTORS=fffleet-executors`.
+- 3414f2c: `fffleet-orchestrator backup <dir>` and `restore <dir>` save and restore the state file (jobs and tunnel enrolments) and the clients file. The signing key is included only with `--with-signing-key`. Restore checks checksums and integrity first and needs `--force` to replace files. See docs/operations.md.
+- fbef5fe: `fffleet-orchestrator tunnels list`, `tunnels revoke <id>` and `tunnels enroll-token` manage worker tunnels against a running orchestrator over its admin API.
+- 2280ee5: Worker tunnels, part 2: `POST /v1/workers/enroll` and `POST /v1/workers/:id/rotate-key` let a worker behind NAT enrol with a shared enrol token and get its own secret, port and SSH key parameters. Tunnel workers register with their own secret and are called at the URL the orchestrator assigned. New `admin` endpoints list and revoke tunnel enrolments; new `tunnel` scope for the sshd helper endpoints. The `fffleet` package adds the `tunnel` scope to its types.
+- 310f414: Metrics of tunnel workers are reachable through the orchestrator: `GET /v1/workers/<id>/metrics` (`metrics` scope), and the Prometheus service-discovery list points tunnel workers at it. Other workers are unchanged.
+- c0a1317: The orchestrator dashboard (`/ui/`) has a Worker tunnels table: the enrolled tunnel workers with their port, connection status, key expiry and fingerprint, and a two-click Revoke button for each live enrolment.
+- 2f9ac1e: Media worker image (P12): `docker/worker.Dockerfile` has two build targets. `lean` (the default, `fffleet-worker`) is unchanged. `media` (`fffleet-worker-media`) adds `fffleet-executors` with sharp and poppler-utils, and sets `FFFLEET_EXECUTORS=fffleet-executors`. Both are published on release. CI smoke-tests the media image with a real image job, and checks that the lean image has no sharp.
+
+### Patch Changes
+
+- 1d89325: The dashboard works behind a reverse proxy that serves the orchestrator under a path prefix. Its API calls and its `/ui` redirect are relative, so no setting is needed.
+- 0e7a89d: The published package now includes the dashboard (`ui/`), so `/ui/` works after `npm install`.
+- f68c30d: Add the tunnel enrolment store to the orchestrator (per-worker secrets, SSH keys with expiry and grace, one port per worker, revocation). Nothing is exposed over HTTP yet; the enrolment endpoints follow.
+- 91168ef: Worker tunnel fixes from review:
+
+  - The enrolment token can no longer take over an existing worker id, re-enrol a revoked one, or enrol an id that is in use. A revoked id stays blocked until an operator runs `fffleet-orchestrator tunnels forget <id>` (after the 10-minute port hold). A key cannot be enrolled for two workers.
+  - The sshd helpers get a static `FFFLEET_TUNNEL_TOKEN` with the `tunnel` scope only, accepted on the two helper endpoints only. Without it, open mode no longer serves the helper data.
+  - The sshd kit disables stream-local, local and tun forwarding, and the reaper matches sshd session names and owners exactly.
+  - The worker clamps its key rotation timer for long key lifetimes, explains a 401 on registration, and warns about plain http to a public host.
+
+- 66e0993: Add `deploy/tunnel/`: the sshd-side kit for worker tunnels (an `fftunnel` `Match` drop-in, a fail-closed `AuthorizedKeysCommand` helper, a revocation reaper, a systemd unit, an end-to-end check script and a README). Nothing in the packages changes. Unverified until run on a real host.
+- Updated dependencies [60ea465]
+- Updated dependencies [f382978]
+- Updated dependencies [a1e1e17]
+- Updated dependencies [3414f2c]
+- Updated dependencies [fbef5fe]
+- Updated dependencies [5756364]
+- Updated dependencies [2280ee5]
+- Updated dependencies [f68c30d]
+- Updated dependencies [2f9ac1e]
+  - fffleet@2.11.0
+
 ## 2.10.0
 
 ### Minor Changes
