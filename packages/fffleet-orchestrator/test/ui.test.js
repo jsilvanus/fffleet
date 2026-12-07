@@ -21,7 +21,7 @@ test('serves the dashboard at /ui/ without a token', async () => {
 test('/ui redirects to /ui/', async () => {
   const res = await fetch(`${o.url}/ui`, { redirect: 'manual' });
   assert.equal(res.status, 301);
-  assert.equal(res.headers.get('location'), '/ui/');
+  assert.equal(res.headers.get('location'), 'ui/');
 });
 
 test('serves the script and stylesheet with their types', async () => {
@@ -60,4 +60,10 @@ test('ui: false turns the dashboard off', async () => {
   } finally {
     await off.stop();
   }
+});
+
+test('the dashboard script calls the API relative to its own location, never from the root', async () => {
+  const js = await (await fetch(`${o.url}/ui/app.js`)).text();
+  assert.doesNotMatch(js, /fetch\((['"`])\//, 'a root-relative fetch would break behind a path prefix');
+  assert.match(js, /new URL\(`\.\.\$\{path\}`, import\.meta\.url\)/);
 });

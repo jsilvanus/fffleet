@@ -18,7 +18,8 @@ const TYPES = {
 export async function serveUi(req, res, pathname) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   if (pathname === '/ui') {
-    res.writeHead(301, { location: '/ui/' });
+    // Relative, so the redirect stays under any prefix a reverse proxy adds ("/fleet/ui" -> "/fleet/ui/").
+    res.writeHead(301, { location: 'ui/' });
     res.end();
     return true;
   }

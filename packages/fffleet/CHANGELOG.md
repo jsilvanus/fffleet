@@ -1,5 +1,22 @@
 # fffleet
 
+## 2.11.0
+
+### Minor Changes
+
+- 60ea465: New package `fffleet-executors` (P11): isolated `image` executor (sharp: resize and convert to WebP, PNG, JPEG or AVIF, one output per operation, metadata and dominant colour analysis) and `pdf` executor (poppler: page count and page render to PNG). Load with `FFFLEET_EXECUTORS=fffleet-executors`.
+- f382978: Isolated executors (P10): an executor marked `isolate: true` runs each job in a child process. A crash or out-of-memory error fails only that job (`EXECUTOR_CRASHED`, `EXECUTOR_OUT_OF_MEMORY`), and cancel or timeout kill the child. `FFFLEET_EXECUTORS` modules can set `isolate: true`, `memoryMb` and `timeoutMs`.
+- a1e1e17: Failover lists. `createFleet({ url })` and `FFFLEET_ORCHESTRATOR_URL` accept an ordered list of orchestrators (primary first). A job goes to the first that answers. A worker registers with one orchestrator at a time, moves to the next after `FFFLEET_FAILOVER_AFTER` missed heartbeats (default 3), and goes back to the primary once it has answered for `FFFLEET_RETURN_AFTER_MS` (default 60000). Tunnel enrolment still uses the first URL only.
+- 2280ee5: Worker tunnels, part 2: `POST /v1/workers/enroll` and `POST /v1/workers/:id/rotate-key` let a worker behind NAT enrol with a shared enrol token and get its own secret, port and SSH key parameters. Tunnel workers register with their own secret and are called at the URL the orchestrator assigned. New `admin` endpoints list and revoke tunnel enrolments; new `tunnel` scope for the sshd helper endpoints. The `fffleet` package adds the `tunnel` scope to its types.
+- 2f9ac1e: Media worker image (P12): `docker/worker.Dockerfile` has two build targets. `lean` (the default, `fffleet-worker`) is unchanged. `media` (`fffleet-worker-media`) adds `fffleet-executors` with sharp and poppler-utils, and sets `FFFLEET_EXECUTORS=fffleet-executors`. Both are published on release. CI smoke-tests the media image with a real image job, and checks that the lean image has no sharp.
+
+### Patch Changes
+
+- 3414f2c: `fffleet-orchestrator backup <dir>` and `restore <dir>` save and restore the state file (jobs and tunnel enrolments) and the clients file. The signing key is included only with `--with-signing-key`. Restore checks checksums and integrity first and needs `--force` to replace files. See docs/operations.md.
+- fbef5fe: `fffleet-orchestrator tunnels list`, `tunnels revoke <id>` and `tunnels enroll-token` manage worker tunnels against a running orchestrator over its admin API.
+- 5756364: Document worker tunnels: operations (setup, rotation, revocation, recovery), security threat notes, architecture diagram and an upgrade note. Describes the design; the tunnel endpoints and worker client are not in this release yet.
+- f68c30d: Add the tunnel enrolment store to the orchestrator (per-worker secrets, SSH keys with expiry and grace, one port per worker, revocation). Nothing is exposed over HTTP yet; the enrolment endpoints follow.
+
 ## 2.10.0
 
 ### Minor Changes

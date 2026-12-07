@@ -145,3 +145,19 @@ fffleet-orchestrator tunnels enroll-token   # a new FFFLEET_ENROLL_TOKEN value; 
 ```
 
 `enroll-token` does not store the token. Changing `FFFLEET_ENROLL_TOKEN` only affects new enrolments; enrolled workers keep their own secrets.
+
+## Backup and restore of the orchestrator's state
+
+`fffleet-orchestrator backup <dir> [--with-signing-key]` writes a new directory with a consistent copy of the state file (`state.sqlite`: the jobs and the tunnel enrolments), the clients file (`clients.json`, secrets hashed), and a `manifest.json` with checksums. A backup is safe while the orchestrator runs. The signing key is copied only with `--with-signing-key`, because it signs every token and the admin-token key is the most sensitive file here.
+
+`fffleet-orchestrator restore <dir> [--with-signing-key] [--force]` puts a backup back. Stop the orchestrator first. It checks every checksum and the SQLite integrity before it replaces anything, refuses to replace an existing file without `--force`, and removes stale `-wal` and `-shm` files beside the state file. Paths come from `FFFLEET_STATE_FILE`, `FFFLEET_CLIENTS_FILE` and `FFFLEET_SIGNING_KEY_FILE`.
+
+Suggested routine: a nightly `backup` into a fresh dated directory, copied to S3 (encrypt it, or keep the bucket private), and a periodic test restore into a scratch directory. Keep the signing key in the secret store (sops, for the riksunsrk deployment), not in the backup bucket, unless you accept that whoever reads the bucket can mint tokens.
+
+What losing each part costs:
+
+- **Signing key lost or not restored.** Every token stops working. Apps and workers that log in get new tokens on their next request (the client libraries refresh automatically; apps with a static token must be given a new one). A restored orchestrator with no key file makes a new key at start, so the same happens.
+- **Clients file lost.** Apps cannot log in until each is re-added with `add-client`, which prints a new secret.
+- **State file lost.** Queued and running jobs are gone and the callers see `WORKER_LOST` or unknown job ids. Tunnel enrolments are gone too: each tunnel worker must enrol again with an enrolment token. Workers on a static token simply re-register.
+
+With `--with-signing-key` the restored orchestrator accepts the tokens issued before the backup was taken. Tokens issued after the backup are not in it and must be issued again.
