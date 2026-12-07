@@ -14,6 +14,13 @@ const send = (msg, cb) => {
 const controller = new AbortController();
 let started = false;
 
+// The worker is gone (its IPC channel closed): stop the job and exit. The timer is a fallback for an executor that
+// ignores the abort, so the child cannot outlive the worker that started it.
+process.on('disconnect', () => {
+  controller.abort(new FleetError('CANCELLED', 'the worker disconnected'));
+  setTimeout(() => process.exit(1), 2000).unref();
+});
+
 process.on('message', async msg => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.t === 'abort') {

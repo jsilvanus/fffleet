@@ -10,6 +10,10 @@
 //               The child imports it by URL, so functions passed programmatically cannot be isolated.
 //   memoryMb    V8 heap limit for the child (default 512). Native memory (sharp, poppler) is not counted.
 //   timeoutMs   Used when the job spec has no timeoutMs.
+//   env         Extra environment variable names to pass to the child (see childEnv).
+//
+// The child gets a reduced environment, not the worker's: it parses untrusted input with native code, so tokens and
+// cloud keys in the worker's environment must not reach it. See childEnv().
 //
 // Runtime fields that cannot cross IPC are rebuilt in the child: `s3` from the same settings, `fetch` as the
 // global one. `cache` is not shared (two processes must not share the input cache index), so rt.cache is null.
@@ -22,7 +26,30 @@ import { redactSecrets } from './executor.js';
 const KILL_GRACE_MS = 5000;
 const STDERR_TAIL_BYTES = 8 * 1024;
 const CHILD = fileURLToPath(new URL('./isolate-child.js', import.meta.url));
+// Variables the child may inherit. Matched case-insensitively, so Windows' "Path" and "PATH" both pass.
+const CHILD_ENV_NAMES = new Set(['PATH', 'HOME', 'LANG', 'TZ', 'TMPDIR', 'TMP', 'TEMP', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'NODE_ENV']);
+const CHILD_ENV_PREFIXES = ['LC_', 'VIPS_'];
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const OUT_OF_MEMORY = /heap out of memory|Allocation failed - JavaScript heap|ERR_WORKER_OUT_OF_MEMORY/i;
+
+/**
+ * The environment an isolated child is forked with: the system variables a program needs to run (PATH, HOME, locale,
+ * time zone, temp dirs, Windows system paths), VIPS_* tuning, and the names in `allow` (the descriptor's `env`
+ * list). Everything else is dropped, so worker tokens, cloud keys and client secrets stay in the parent.
+ * @param {Record<string, string | undefined>} env   the parent's environment (process.env)
+ * @param {string[]} [allow]                          extra variable names to pass through
+ * @returns {Record<string, string>}
+ */
+export function childEnv(env, allow = []) {
+  const wanted = new Set(allow.map(n => n.toUpperCase()));
+  const out = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    const upper = name.toUpperCase();
+    if (CHILD_ENV_NAMES.has(upper) || wanted.has(upper) || CHILD_ENV_PREFIXES.some(p => upper.startsWith(p))) out[name] = value;
+  }
+  return out;
+}
 
 /**
  * Checks an isolated executor descriptor and returns the executor function the JobManager calls.
@@ -37,8 +64,12 @@ export function isolatedExecutor(desc, { s3 = null } = {}) {
   const memoryMb = desc.memoryMb ?? 512;
   if (!Number.isInteger(memoryMb) || memoryMb < 16) throw new Error(`isolated executor "${desc.type}": memoryMb must be an integer of at least 16`);
   const timeoutMs = desc.timeoutMs ?? null;
+  const env = desc.env ?? [];
+  if (!Array.isArray(env) || env.some(n => typeof n !== 'string' || !ENV_NAME.test(n))) {
+    throw new Error(`isolated executor "${desc.type}": env must be a list of environment variable names`);
+  }
   const type = desc.type;
-  return (spec, rt) => runIsolated(spec, rt, { type, module, memoryMb, timeoutMs, s3 });
+  return (spec, rt) => runIsolated(spec, rt, { type, module, memoryMb, timeoutMs, s3, env });
 }
 
 /** True when an executor map entry asks for isolation. */
@@ -48,12 +79,13 @@ export const isIsolated = entry => Boolean(entry && typeof entry === 'object' &&
  * Runs one job in a child process. Resolves with the executor's result; rejects with a FleetError.
  * @returns {Promise<any>}
  */
-export function runIsolated(spec, rt, { type, module, memoryMb, timeoutMs, s3 }) {
+export function runIsolated(spec, rt, { type, module, memoryMb, timeoutMs, s3, env = [] }) {
   return new Promise((resolve, reject) => {
     const child = fork(CHILD, [], {
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
       execArgv: [`--max-old-space-size=${memoryMb}`],
       serialization: 'json',
+      env: childEnv(process.env, env),
     });
 
     let settled = false;
@@ -95,7 +127,8 @@ export function runIsolated(spec, rt, { type, module, memoryMb, timeoutMs, s3 })
     }
     rt.signal.addEventListener('abort', onAbort, { once: true });
 
-    if (timeoutMs) {
+    // The job spec's own timeoutMs is enforced by the JobManager; this one only applies when the spec has none.
+    if (timeoutMs && !spec.timeoutMs) {
       limitTimer = setTimeout(() => {
         const err = new FleetError('TIMEOUT', `isolated executor "${type}" timed out after ${timeoutMs} ms`);
         stop(err);
