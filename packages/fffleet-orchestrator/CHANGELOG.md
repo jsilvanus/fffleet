@@ -1,5 +1,12 @@
 # fffleet-orchestrator
 
+## 2.12.0
+
+### Patch Changes
+
+- Updated dependencies [adddbcd]
+  - fffleet@2.12.0
+
 ## 2.11.0
 
 ### Minor Changes
