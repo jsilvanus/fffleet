@@ -3,6 +3,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { SCOPES, generateSecret, hashSecret } from 'fffleet';
 import { loadConfig, parseDuration } from '../src/config.js';
 import { createOrchestrator } from '../src/orchestrator.js';
+import { createCatalogueDiscovery } from '../src/peers.js';
 import { runTunnelsCommand } from '../src/tunnel-cli.js';
 import { runStateCommand } from '../src/state-backup.js';
 
@@ -119,7 +120,28 @@ const tunnel = env.FFFLEET_ENROLL_TOKEN || env.FFFLEET_TUNNEL_HOST || env.FFFLEE
     }
   : null;
 
+// Peer federation: other orchestrators this one may relay a job to when it cannot place it. Off unless FFFLEET_PEER_ID is set.
+// FFFLEET_PEERS is a JSON list of { id, url, token }; FFFLEET_PEER_DISCOVERY_URL adds peers from a service catalogue.
+let peers = null;
+if (env.FFFLEET_PEER_ID) {
+  let listed = [];
+  try {
+    listed = env.FFFLEET_PEERS ? JSON.parse(env.FFFLEET_PEERS) : [];
+  } catch (err) {
+    console.error(`[fffleet-orchestrator] FFFLEET_PEERS is not JSON: ${err.message}`);
+    process.exit(1);
+  }
+  peers = {
+    selfId: env.FFFLEET_PEER_ID,
+    peers: listed,
+    discover: env.FFFLEET_PEER_DISCOVERY_URL
+      ? createCatalogueDiscovery({ baseUrl: env.FFFLEET_PEER_DISCOVERY_URL, type: env.FFFLEET_PEER_TYPE || 'fleet', environment: env.FFFLEET_PEER_ENVIRONMENT || null, token: env.FFFLEET_PEER_TOKEN || null })
+      : undefined,
+  };
+}
+
 const orchestrator = createOrchestrator({
+  peers,
   oidc,
   oidcLogin,
   discovery,
