@@ -87,6 +87,20 @@ Optional. Set `FFFLEET_DISCOVERY_URL` and the orchestrator PUTs its service entr
 
 The catalogue must allow the client to self-register: its client metadata needs `allow_discovery_registration: true`. Without it the catalogue answers 403.
 
+## Peer federation
+
+Optional. When this orchestrator cannot place a job now (no worker with a free slot and the needed capabilities), it relays the job once to a peer orchestrator that reports room for it, and mirrors the peer's state until the job ends. A peer takes a relayed job only if it fits now; it never queues one. A job that no peer takes stays queued here.
+
+| Variable | Meaning |
+|---|---|
+| `FFFLEET_PEER_ID` | This orchestrator's id, `[a-z0-9_.-]{1,64}`. Setting it turns federation on. |
+| `FFFLEET_PEERS` | JSON list of static peers: `[{"id":"...","url":"https://...","token":"..."}]`. |
+| `FFFLEET_PEER_DISCOVERY_URL` | A service catalogue to find peers in (`GET <url>/api/v1/discovery?type=...`). |
+| `FFFLEET_PEER_TYPE`, `FFFLEET_PEER_ENVIRONMENT` | Catalogue filters. Type defaults to `fleet`. |
+| `FFFLEET_PEER_TOKEN` | Bearer token for discovered peers (the catalogue holds no secrets). Without it, discovered peers refuse and jobs stay here. |
+
+Peers are asked for `GET /v1/capabilities` (cached 60 s; 10 s after a failure). A relayed job carries `x-fffleet-via` listing the orchestrators it passed through; a job that already passed through a peer is refused with `PEER_LOOP`, so a job is relayed at most once. Cancel goes to the peer holding the job. Relayed jobs are not resumed after this orchestrator restarts: they are marked failed when the peer is lost or unreachable for two minutes.
+
 ## Placement rules
 
 Callers need not set `workerPreference` on every job: the config file's `placement` list orders workers by job `type`,

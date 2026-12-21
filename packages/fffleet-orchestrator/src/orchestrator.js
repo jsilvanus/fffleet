@@ -7,6 +7,7 @@ import { openSqliteJobStore } from './job-store.js';
 import { serveUi } from './ui.js';
 import { createOidcLogin, OIDC_SUB_PREFIX } from './oidc-login.js';
 import { createDiscoveryRegistration } from './discovery-register.js';
+import { createPeers, PEER_LIMITS, VIA_HEADER } from './peers.js';
 import { authorizedKeysText, openTunnelRegistry } from './tunnels.js';
 import { randomUUID } from 'node:crypto';
 import { FleetError, JobRecord, createTokenProvider, byPriority, canonicalJson, followJobEvents, implicitRequirements, normalizeKinds, normalizeSlots, parseSpec, pruneFinished, resolveVariant, satisfies } from 'fffleet';
@@ -81,6 +82,7 @@ export function createOrchestrator({
   oidc = null,
   oidcLogin: loginOptions = null,
   discovery: discoveryOptions = null,
+  peers: peersOptions = null,
   workerToken = null,
   heartbeatTimeoutMs = 15000,
   sweepMs = 1000,
@@ -134,6 +136,8 @@ export function createOrchestrator({
   const oidcLogin = loginOptions ? createOidcLogin({ ...loginOptions, signer }) : null;
   // Optional catalogue self-registration (off unless discoveryOptions is set). See discovery-register.js.
   const discovery = discoveryOptions ? createDiscoveryRegistration({ log, ...discoveryOptions }) : null;
+  // Peer federation (off unless peersOptions is set). See peers.js. A job this orchestrator cannot place now is relayed once.
+  const peerNet = peersOptions ? createPeers({ log, ...peersOptions }) : null;
   const authenticateBase = createAuthenticator({
     token,
     verify: clientStore || oidcLogin ? createTokenVerifier({ getKey: kid => (kid === signer.kid ? signer.publicKey : null) }) : null,
@@ -339,6 +343,85 @@ export function createOrchestrator({
   function enqueue(job) {
     queue.push(job);
     queue.sort(byPriority);
+  }
+
+  /** True when some local worker could start the job right now (kind, capabilities and a free slot). */
+  function localCanPlaceNow(spec) {
+    return [...workers.values()].some(w => fits(w, { spec }));
+  }
+
+  /** Relay a job to a peer that can take it now; queue it here when no peer can. The returned promise is the submit result. */
+  async function placeOnPeerOrQueue(job) {
+    job.placing = true;
+    let peer = null;
+    let out = null;
+    try {
+      peer = await peerNet.findFor(job.spec);
+      if (peer) {
+        out = await peerNet.relay(job.spec, peer, []);
+        if (!out.ok) log(`peer ${peer.id} did not take job ${job.id} (HTTP ${out.status} ${out.body?.error?.code ?? ''}); queuing locally`);
+      }
+    } finally {
+      job.placing = false;
+    }
+    if (peer && out?.ok) {
+      job.peer = peer;
+      job.push({ state: 'assigned', workerId: `peer:${peer.id}`, variant: null });
+      if (job.cancelWanted) cancelOnPeer(job);
+      else followPeer(job);
+    } else if (!job.final) {
+      enqueue(job);
+      pump();
+    }
+    return { created: true, queued: !job.peer && queue.includes(job), job: job.snapshot() };
+  }
+
+  /** Mirror the peer's job into the local record until it ends. Gives up after PEER_LIMITS.unreachableMs without an answer. */
+  function followPeer(job) {
+    let unreachableSince = null;
+    const tick = async () => {
+      if (job.final) return;
+      try {
+        const snap = await peerNet.fetchJob(job.peer, job.id);
+        unreachableSince = null;
+        if (!snap) {
+          job.push({ state: 'failed', error: { code: 'PEER_LOST', message: `peer ${job.peer.id} no longer knows the job` } });
+          return;
+        }
+        const progressChanged = snap.progress && JSON.stringify(snap.progress) !== JSON.stringify(job.progress);
+        if (snap.state !== job.state || progressChanged) {
+          job.push({
+            state: snap.state,
+            ...(snap.progress ? { progress: snap.progress } : {}),
+            ...(snap.exitCode !== undefined ? { exitCode: snap.exitCode } : {}),
+            ...(snap.error ? { error: snap.error } : {}),
+            ...(snap.outputs ? { outputs: snap.outputs } : {}),
+            ...(snap.stderrTail ? { stderrTail: snap.stderrTail } : {}),
+          });
+        }
+      } catch (err) {
+        unreachableSince ??= Date.now();
+        if (Date.now() - unreachableSince > PEER_LIMITS.unreachableMs) {
+          job.push({ state: 'failed', error: { code: 'PEER_UNREACHABLE', message: `peer ${job.peer.id} unreachable: ${err.message}` } });
+          return;
+        }
+      }
+      if (!job.final) {
+        const t = setTimeout(tick, PEER_LIMITS.pollMs);
+        t.unref?.();
+      }
+    };
+    tick();
+  }
+
+  /** Cancel the job on the peer that holds it. The local record ends cancelled either way. */
+  async function cancelOnPeer(job) {
+    try {
+      await peerNet.cancelJob(job.peer, job.id);
+    } catch (err) {
+      log(`cancel of ${job.id} on peer ${job.peer.id} failed: ${err.message}`);
+      job.push({ state: 'cancelled', error: { code: 'CANCELLED', message: `cancelled (peer ${job.peer.id} unreachable: ${err.message})` } });
+    }
   }
 
   async function dispatch(job, worker) {
@@ -554,6 +637,7 @@ export function createOrchestrator({
       jobs.set(spec.id, job);
       jobStats.track(job);
       track(job);
+      if (peerNet && !spec.workerPreference && !localCanPlaceNow(spec)) return placeOnPeerOrQueue(job);
       enqueue(job);
       pump();
       return { created: true, queued: queue.includes(job), job: job.snapshot() };
@@ -569,6 +653,17 @@ export function createOrchestrator({
       const job = jobs.get(id);
       if (!job) return null;
       if (job.final) return job.snapshot();
+      if (job.placing) {
+        // Still asking a peer: the placement sees cancelWanted and does not queue or follow the job.
+        job.cancelWanted = true;
+        job.push({ state: 'cancelled', error: { code: 'CANCELLED', message: 'cancelled before it started' } });
+        return job.snapshot();
+      }
+      if (job.peer) {
+        job.cancelWanted = true;
+        await cancelOnPeer(job);
+        return job.snapshot();
+      }
       const idx = queue.indexOf(job);
       if (idx >= 0) {
         queue.splice(idx, 1);
@@ -662,6 +757,24 @@ export function createOrchestrator({
   async function extraRoutes(req, res, reqUrl, who) {
     const path = reqUrl.pathname;
     if (ui && (await serveUi(req, res, path))) return true;
+    if (peerNet && path === '/v1/peer/jobs' && req.method === 'POST') {
+      // Another orchestrator relays a job here. Taken only when it fits now: a peer never queues a relayed job.
+      if (!allowed(res, who, 'jobs')) return true;
+      const via = String(req.headers[VIA_HEADER] ?? '').split(',').map(s => s.trim()).filter(Boolean);
+      if (via.includes(peerNet.selfId)) {
+        send(res, 409, { error: { code: 'PEER_LOOP', message: 'this job already passed through this orchestrator' } });
+        return true;
+      }
+      const input = await readJson(req);
+      const spec = parseSpec(input);
+      if (!localCanPlaceNow(spec)) {
+        send(res, 409, { error: { code: 'PEER_FULL', message: 'no free slot here for this job' } });
+        return true;
+      }
+      const { created, job } = backend.submit(input);
+      send(res, created ? 201 : 200, job);
+      return true;
+    }
     if (path === '/v1/auth/methods' && req.method === 'GET') {
       send(res, 200, { password: true, oidc: oidcLogin !== null }, { 'cache-control': 'no-store' });
       return true;
