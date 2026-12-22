@@ -137,6 +137,10 @@ if (env.FFFLEET_PEER_ID) {
     discover: env.FFFLEET_PEER_DISCOVERY_URL
       ? createCatalogueDiscovery({ baseUrl: env.FFFLEET_PEER_DISCOVERY_URL, type: env.FFFLEET_PEER_TYPE || 'fleet', environment: env.FFFLEET_PEER_ENVIRONMENT || null, token: env.FFFLEET_PEER_TOKEN || null })
       : undefined,
+    // Tunnus client-credentials for calls to peers (scope fleet:submit, minted per peer audience). Off unless the token URL is set.
+    auth: env.FFFLEET_PEER_TOKEN_URL
+      ? { tokenUrl: env.FFFLEET_PEER_TOKEN_URL, clientId: env.FFFLEET_PEER_CLIENT_ID, clientSecret: env.FFFLEET_PEER_CLIENT_SECRET, scope: env.FFFLEET_PEER_SCOPE || 'fleet:submit' }
+      : null,
   };
 }
 

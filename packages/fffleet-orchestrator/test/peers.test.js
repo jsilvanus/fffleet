@@ -84,7 +84,7 @@ async function until(cond, ms = 6000) {
 }
 
 test('peer lists are validated', () => {
-  assert.deepEqual(normalizePeers([{ id: 'a', url: 'http://x/', token: 't' }]), [{ id: 'a', url: 'http://x', token: 't' }]);
+  assert.deepEqual(normalizePeers([{ id: 'a', url: 'http://x/', token: 't' }]), [{ id: 'a', url: 'http://x', token: 't', audience: null }]);
   assert.throws(() => normalizePeers([{ id: 'a', url: 'ftp://x' }]), /http\(s\)/);
   assert.throws(() => normalizePeers([{ id: 'a', url: 'http://x' }, { id: 'a', url: 'http://y' }]), /listed twice/);
   assert.throws(() => createPeers({ selfId: 'bad id' }), /selfId/);
@@ -180,4 +180,45 @@ test('catalogue discovery turns listed services into peers', async () => {
   });
   assert.deepEqual(await discover(), [{ id: 'fleet-edge', url: 'https://fleet.example', token: 'shared' }]);
   assert.match(asked, /^https:\/\/cat\.example\/api\/v1\/discovery\?type=fleet&environment=staging$/);
+});
+
+test('peer calls carry a Tunnus token minted for the peer audience, and a peer refuses another audience', async () => {
+  const tokenCalls = [];
+  const tunnus = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const form = new URLSearchParams(raw);
+    tokenCalls.push({ scope: form.get('scope'), resource: form.get('resource'), client: form.get('client_id') });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ access_token: `tok-for-${form.get('resource')}`, expires_in: 3600 }));
+  });
+  await new Promise(r => tunnus.listen(0, '127.0.0.1', r));
+  cleanups.push(() => new Promise(r => tunnus.close(r)));
+  const seen = [];
+  const peer = createServer((req, res) => {
+    seen.push({ auth: req.headers.authorization, path: req.url });
+    const good = req.headers.authorization === 'Bearer tok-for-fleet-peer-a';
+    res.writeHead(good ? 200 : 401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(good ? { workers: 0, slots: { default: { total: 2, used: 0 } }, capabilities: ['type:fake'] } : { error: { code: 'UNAUTHORIZED' } }));
+  });
+  await new Promise(r => peer.listen(0, '127.0.0.1', r));
+  cleanups.push(() => new Promise(r => peer.close(r)));
+  const url = `http://127.0.0.1:${peer.address().port}`;
+  const p = createPeers({
+    selfId: 'home',
+    peers: [{ id: 'a', url, audience: 'fleet-peer-a' }],
+    auth: { tokenUrl: `http://127.0.0.1:${tunnus.address().port}/token`, clientId: 'home-fleet', clientSecret: 'x' },
+  });
+  const pick = await p.findFor(job('tok-1'));
+  assert.equal(pick?.id, 'a');
+  assert.equal(tokenCalls[0].resource, 'fleet-peer-a');
+  assert.equal(tokenCalls[0].scope, 'fleet:submit');
+  assert.equal(tokenCalls[0].client, 'home-fleet');
+  assert.equal(seen[0].auth, 'Bearer tok-for-fleet-peer-a');
+
+  // A peer that expects another audience refuses the token: the relay fails and the home keeps the job.
+  const wrong = createPeers({ selfId: 'home', peers: [{ id: 'a', url, audience: 'someone-else' }], auth: { tokenUrl: `http://127.0.0.1:${tunnus.address().port}/token`, clientId: 'home-fleet', clientSecret: 'x' } });
+  const out = await wrong.relay(job('tok-2'), { id: 'a', url, audience: 'someone-else' }, []);
+  assert.equal(out.ok, false);
+  assert.equal(out.status, 401);
 });
