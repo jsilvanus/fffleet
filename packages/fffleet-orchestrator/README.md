@@ -98,6 +98,7 @@ Optional. When this orchestrator cannot place a job now (no worker with a free s
 | `FFFLEET_PEER_DISCOVERY_URL` | A service catalogue to find peers in (`GET <url>/api/v1/discovery?type=...`). |
 | `FFFLEET_PEER_TYPE`, `FFFLEET_PEER_ENVIRONMENT` | Catalogue filters. Type defaults to `fleet`. |
 | `FFFLEET_PEER_TOKEN` | Bearer token for discovered peers (the catalogue holds no secrets). Without it, discovered peers refuse and jobs stay here. |
+| `FFFLEET_PEER_TOKEN_URL`, `FFFLEET_PEER_CLIENT_ID`, `FFFLEET_PEER_CLIENT_SECRET` | Tunnus client-credentials for peer calls. A token is minted per peer, for its `audience` (default: its URL), with scope `fleet:submit` (`FFFLEET_PEER_SCOPE` overrides). Peers without a static token use this. |
 
 Peers are asked for `GET /v1/capabilities` (cached 60 s; 10 s after a failure). A relayed job carries `x-fffleet-via` listing the orchestrators it passed through; a job that already passed through a peer is refused with `PEER_LOOP`, so a job is relayed at most once. Cancel goes to the peer holding the job. Relayed jobs are not resumed after this orchestrator restarts: they are marked failed when the peer is lost or unreachable for two minutes.
 

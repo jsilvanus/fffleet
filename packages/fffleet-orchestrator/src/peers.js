@@ -3,7 +3,7 @@
 // Discovery (optional) is an injected async function returning peers, so this file names no catalogue.
 // A relayed job is never relayed again: the header `x-fffleet-via` lists the orchestrators it has passed through.
 
-import { implicitRequirements, satisfies } from 'fffleet';
+import { createTokenProvider, implicitRequirements, satisfies } from 'fffleet';
 
 export const VIA_HEADER = 'x-fffleet-via';
 const ID = /^[a-z0-9_.-]{1,64}$/i;
@@ -22,7 +22,8 @@ export function normalizePeers(list) {
     if (typeof p.url !== 'string' || !/^https?:\/\//.test(p.url)) throw new Error(`peers[${i}].url must be an http(s) URL`);
     if (seen.has(p.id)) throw new Error(`peers[${i}].id "${p.id}" is listed twice`);
     seen.add(p.id);
-    return { id: p.id, url: p.url.replace(/\/+$/, ''), token: p.token ?? null };
+    if (p.audience !== undefined && (typeof p.audience !== 'string' || !p.audience)) throw new Error(`peers[${i}].audience must be a non-empty string`);
+    return { id: p.id, url: p.url.replace(/\/+$/, ''), token: p.token ?? null, audience: p.audience ?? null };
   });
 }
 
@@ -32,16 +33,35 @@ export function normalizePeers(list) {
  * @param {object[]} [opts.peers]              Static peers: { id, url, token }.
  * @param {() => Promise<object[]>} [opts.discover]  Optional: returns more peers (same shape), e.g. from a service catalogue.
  * @param {number} [opts.capsTtlMs]
+ * @param {object} [opts.auth]                 Tunnus client-credentials for peer calls: { tokenUrl, clientId, clientSecret, scope?, fetch? }.
+ *   A peer without a static token gets one minted for its resource (its `audience`, else its URL). Scope defaults to fleet:submit.
  * @param {typeof globalThis.fetch} [opts.fetch]
  * @param {(msg: string) => void} [opts.log]
  */
-export function createPeers({ selfId, peers = [], discover = null, capsTtlMs = DEFAULT_CAPS_TTL_MS, fetch: f = globalThis.fetch, log = () => {} }) {
+export function createPeers({ selfId, peers = [], discover = null, capsTtlMs = DEFAULT_CAPS_TTL_MS, auth = null, fetch: f = globalThis.fetch, log = () => {} }) {
   if (!selfId || !ID.test(selfId)) throw new Error('peers need a selfId matching [a-z0-9_.-]{1,64}');
   let known = normalizePeers(peers);
   /** @type {Map<string, { at: number, ttl: number, caps: object | null }>} */
   const capCache = new Map();
 
-  const headers = (peer, extra = {}) => ({ ...extra, ...(peer.token ? { authorization: `Bearer ${peer.token}` } : {}) });
+  // One token provider per resource, so each peer's token is minted for, and only valid at, that peer.
+  const providers = new Map();
+  const tokenFor = async peer => {
+    if (peer.token) return peer.token;
+    if (!auth) return null;
+    const resource = peer.audience ?? peer.url;
+    if (!providers.has(resource)) {
+      providers.set(resource, createTokenProvider({
+        tokenUrl: auth.tokenUrl, clientId: auth.clientId, clientSecret: auth.clientSecret,
+        scope: auth.scope ?? 'fleet:submit', resource, fetch: auth.fetch,
+      }));
+    }
+    return providers.get(resource).get();
+  };
+  const headers = async (peer, extra = {}) => {
+    const t = await tokenFor(peer);
+    return { ...extra, ...(t ? { authorization: `Bearer ${t}` } : {}) };
+  };
 
   async function refresh() {
     if (!discover) return;
@@ -62,7 +82,7 @@ export function createPeers({ selfId, peers = [], discover = null, capsTtlMs = D
     if (hit && now - hit.at < hit.ttl) return hit.caps;
     let caps = null;
     try {
-      const res = await f(`${peer.url}/v1/capabilities`, { headers: headers(peer), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
+      const res = await f(`${peer.url}/v1/capabilities`, { headers: await headers(peer), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
       if (res.ok) caps = await res.json();
     } catch {
       caps = null;
@@ -106,7 +126,7 @@ export function createPeers({ selfId, peers = [], discover = null, capsTtlMs = D
     try {
       const res = await f(`${peer.url}/v1/peer/jobs`, {
         method: 'POST',
-        headers: headers(peer, { 'content-type': 'application/json', [VIA_HEADER]: [...viaIds, selfId].join(',') }),
+        headers: await headers(peer, { 'content-type': 'application/json', [VIA_HEADER]: [...viaIds, selfId].join(',') }),
         body: JSON.stringify(spec),
         signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       });
@@ -119,14 +139,14 @@ export function createPeers({ selfId, peers = [], discover = null, capsTtlMs = D
 
   /** The peer's view of one job, or null when it does not know it. Throws when the peer cannot be reached. */
   async function fetchJob(peer, id) {
-    const res = await f(`${peer.url}/v1/jobs/${encodeURIComponent(id)}`, { headers: headers(peer), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
+    const res = await f(`${peer.url}/v1/jobs/${encodeURIComponent(id)}`, { headers: await headers(peer), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   }
 
   async function cancelJob(peer, id) {
-    const res = await f(`${peer.url}/v1/jobs/${encodeURIComponent(id)}`, { method: 'DELETE', headers: headers(peer), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
+    const res = await f(`${peer.url}/v1/jobs/${encodeURIComponent(id)}`, { method: 'DELETE', headers: await headers(peer), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
     if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
   }
 
