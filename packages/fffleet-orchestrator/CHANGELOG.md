@@ -1,5 +1,16 @@
 # fffleet-orchestrator
 
+## 2.14.0
+
+### Minor Changes
+
+- 8057d80: Peer federation: an orchestrator relays a job it cannot place now to a peer orchestrator with free slots, once, and mirrors the peer's state. Off unless `FFFLEET_PEER_ID` is set. Peers come from `FFFLEET_PEERS` or a service catalogue.
+- 3ee5f77: Peer calls authenticate with Tunnus client-credentials tokens, minted per peer audience (scope `fleet:submit`). Configure with `FFFLEET_PEER_TOKEN_URL`, `FFFLEET_PEER_CLIENT_ID` and `FFFLEET_PEER_CLIENT_SECRET`.
+
+### Patch Changes
+
+- fffleet@2.14.0
+
 ## 2.13.0
 
 ### Minor Changes
