@@ -5,7 +5,8 @@
 | Package | What it is |
 |---|---|
 | [`fffleet`](packages/fffleet) | The client library, the job contract and the local runner. No dependencies. |
-| [`fffleet-worker`](packages/fffleet-worker) | A daemon that runs jobs on one machine and serves the job API. Docker images `ghcr.io/jsilvanus/fffleet-worker` (lean: ffmpeg only), `fffleet-worker-media` (adds `fffleet-executors`: image and pdf jobs with sharp and poppler, isolated per job) and `fffleet-worker-ytdlp` (adds yt-dlp `download` jobs). |
+| [`fffleet-worker`](packages/fffleet-worker) | A daemon that runs jobs on one machine and serves the job API. Docker images `ghcr.io/jsilvanus/fffleet-worker` (lean: ffmpeg only), `ghcr.io/jsilvanus/fffleet-worker-media` (adds `fffleet-executors`: image and pdf jobs with sharp and poppler, isolated per job) and `ghcr.io/jsilvanus/fffleet-worker-ytdlp` (adds yt-dlp `download` jobs). |
+| [`fffleet-executors`](packages/fffleet-executors) | Isolated image (`sharp`) and PDF (`poppler`) executors (`type:image`, `type:pdf`) for workers, bundled in `fffleet-worker-media`. |
 | [`fffleet-orchestrator`](packages/fffleet-orchestrator) | Queues jobs and spreads them over registered workers. Docker image `ghcr.io/jsilvanus/fffleet-orchestrator`. |
 
 An application only ever depends on `fffleet`. Where jobs run is configuration:
@@ -189,6 +190,7 @@ One resource, `/v1/jobs`, served the same way by a worker and by the orchestrato
 | Route | |
 |---|---|
 | `GET /v1/health` | No auth. |
+| `GET /ui/` | Orchestrator only. Static dashboard (logs in via `POST /v1/auth/token` with an `admin` client). |
 | `POST /v1/auth/token` | Orchestrator only. Client credentials in, bearer token out (see Logins). |
 | `GET /v1/auth/keys` | Orchestrator only, public. The token signing keys (JWKS). |
 | `GET /metrics` | `metrics` scope. Prometheus text format. |
@@ -203,6 +205,7 @@ One resource, `/v1/jobs`, served the same way by a worker and by the orchestrato
 | `POST /v1/jobs/:id/stdin/close` | Ends ffmpeg's stdin (EOF), after the last write. |
 | `GET /v1/jobs/:id/stdout` | `stdout: true` jobs: ffmpeg's stdout as a binary stream. The orchestrator waits while the job is queued. 409 if taken. |
 | `POST /v1/workers/register` | Orchestrator only, worker token. Also the heartbeat. |
+| `GET /v1/pools` | Orchestrator only, `admin` scope. Autoscaling pools and instance counts. |
 | `GET /v1/workers`, `POST /v1/workers/:id/drain` | Orchestrator only, `admin` scope. |
 | `POST /v1/workers/enroll` | Enrol token (`FFFLEET_ENROLL_TOKEN`). Body `{ id, publicKey }` (one `ssh-ed25519` line). Returns the worker's secret once and its tunnel parameters. |
 | `POST /v1/workers/:id/rotate-key` | The worker's own secret. Body `{ publicKey }`. The old key keeps working for 5 minutes. |
@@ -231,7 +234,8 @@ fffleet has no storage of its own: inputs and outputs are wherever their URIs po
 
 ```sh
 npm install
-npm test            # unit tests, then the end-to-end tests (needs ffmpeg on PATH)
+npm test            # unit tests (workspaces, types, deploy helpers), then the end-to-end tests (needs ffmpeg on PATH)
+npm run test:unit   # workspace unit tests, TypeScript checks, and tunnel deploy helper tests
 npm run test:e2e    # an orchestrator and two workers as real processes, streaming red and green
 ```
 
@@ -239,9 +243,9 @@ Releases use [Changesets](https://github.com/changesets/changesets):
 
 1. A pull request with a user-visible change adds a changeset (`npm run changeset`).
 2. On `main`, the release workflow keeps a **Version Packages** pull request up to date.
-3. Merging that pull request publishes the three packages to npm (trusted publishing, no token) and pushes both images to ghcr.io under the new version.
+3. Merging that pull request publishes the four packages (`fffleet`, `fffleet-worker`, `fffleet-orchestrator`, `fffleet-executors`) to npm (trusted publishing, no token) and pushes all four images (`fffleet-worker`, `fffleet-worker-media`, `fffleet-worker-ytdlp`, `fffleet-orchestrator`) to ghcr.io under the new version (`linux/amd64` and `linux/arm64`).
 
-The three packages always share a version.
+The four packages always share a version.
 
 ## License
 
